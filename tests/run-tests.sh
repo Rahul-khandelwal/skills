@@ -443,6 +443,12 @@ test_gradle_kotlin_compat_11
 test_detector_missing_build_exits_nonzero
 test_detector_accepts_build_file_path
 
+if [ -x "$REPO_ROOT/tests/test-tiers-preview.sh" ]; then
+    if ! "$REPO_ROOT/tests/test-tiers-preview.sh"; then
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+fi
+
 printf '\nSummary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 if [ "$FAIL_COUNT" -ne 0 ]; then
     exit 1
