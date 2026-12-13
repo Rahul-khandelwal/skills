@@ -6,26 +6,8 @@ SKILL_DIR="$REPO_ROOT/skills/modern-java"
 SKILL_FILE="$SKILL_DIR/SKILL.md"
 DETECTOR="$SKILL_DIR/scripts/detect-jdk.sh"
 
-PASS_COUNT=0
-FAIL_COUNT=0
-TMP_ROOT=$(mktemp -d)
-trap 'rm -rf "$TMP_ROOT"' EXIT
-
-pass() {
-    PASS_COUNT=$((PASS_COUNT + 1))
-    printf 'PASS: %s\n' "$1"
-}
-
-fail() {
-    FAIL_COUNT=$((FAIL_COUNT + 1))
-    printf 'FAIL: %s\n' "$1" >&2
-}
-
-get_kv() {
-    key=$1
-    output=$2
-    printf '%s\n' "$output" | awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'
-}
+. "$REPO_ROOT/tests/lib.sh"
+init_test_env
 
 assert_tier_output() {
     test_name=$1
@@ -101,7 +83,7 @@ EOF
     assert_tier_output "tiers: Maven 8 maps to major=8 tier=8" "$dir" "8" "8"
 }
 
-test_maven_java_9_maps_to_11() {
+test_maven_java_9_maps_to_8() {
     dir="$TMP_ROOT/maven-java-9"
     mkdir -p "$dir"
     cat >"$dir/pom.xml" <<'EOF'
@@ -111,7 +93,20 @@ test_maven_java_9_maps_to_11() {
   </properties>
 </project>
 EOF
-    assert_tier_output "tiers: Maven 9 maps to major=9 tier=11" "$dir" "9" "11"
+    assert_tier_output "tiers: Maven 9 maps to major=9 tier=8 (safe floor)" "$dir" "9" "8"
+}
+
+test_gradle_java_10_maps_to_8() {
+    dir="$TMP_ROOT/gradle-java-10"
+    mkdir -p "$dir"
+    cat >"$dir/build.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(10))
+    }
+}
+EOF
+    assert_tier_output "tiers: Gradle 10 maps to major=10 tier=8 (safe floor)" "$dir" "10" "8"
 }
 
 test_maven_preview_compiler_args_arg() {
@@ -191,6 +186,40 @@ test_maven_preview_omitted_and_commented() {
 </project>
 EOF
     assert_tier_preview_output "preview: Maven omitted/commented emits preview=false" "$dir" "25" "25" "false"
+}
+
+test_maven_preview_ignores_other_plugins() {
+    dir="$TMP_ROOT/maven-preview-other-plugin"
+    mkdir -p "$dir"
+    cat >"$dir/pom.xml" <<'EOF'
+<project>
+  <properties>
+    <maven.compiler.release>25</maven.compiler.release>
+  </properties>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <configuration>
+          <compilerArgs>
+            <arg>--enable-preview</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <compilerArgs>
+            <arg>-Xlint:all</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+EOF
+    assert_tier_preview_output "preview: Maven ignores --enable-preview in non-compiler plugin" "$dir" "25" "25" "false"
 }
 
 test_gradle_groovy_preview_compiler_args() {
@@ -278,6 +307,68 @@ EOF
     assert_tier_preview_output "preview: Gradle omitted/commented emits preview=false" "$dir" "25" "25" "false"
 }
 
+test_gradle_module_preview_preserved_with_conventions() {
+    root="$TMP_ROOT/gradle-conventions-mod-preview"
+    mkdir -p "$root/.git" "$root/build-logic/src/main/kotlin" "$root/services/app"
+    cat >"$root/build-logic/src/main/kotlin/java-21.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    }
+}
+EOF
+    cat >"$root/services/app/build.gradle.kts" <<'EOF'
+plugins {
+    id("java-21")
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.compilerArgs.add("--enable-preview")
+}
+EOF
+    assert_tier_preview_output "preview: Gradle module --enable-preview preserved with convention plugin" "$root/services/app" "21" "21" "true"
+}
+
+test_gradle_module_preview_preserved_with_ancestor_subprojects() {
+    root="$TMP_ROOT/gradle-ancestor-mod-preview"
+    mkdir -p "$root/.git" "$root/lib"
+    cat >"$root/settings.gradle" <<'EOF'
+include 'lib'
+EOF
+    cat >"$root/build.gradle" <<'EOF'
+subprojects {
+    apply plugin: 'java'
+    sourceCompatibility = JavaVersion.VERSION_21
+}
+EOF
+    cat >"$root/lib/build.gradle" <<'EOF'
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += ['--enable-preview']
+}
+EOF
+    assert_tier_preview_output "preview: Gradle module --enable-preview preserved with ancestor subprojects" "$root/lib" "21" "21" "true"
+}
+
+test_gradle_preview_ignores_unrelated_string_literals() {
+    dir="$TMP_ROOT/gradle-preview-literal"
+    mkdir -p "$dir"
+    cat >"$dir/build.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(25))
+    }
+}
+
+description = "Note: do not enable --enable-preview in production"
+val banner = "--enable-preview"
+
+tasks.withType<JavaCompile>().configureEach {
+    options.compilerArgs.add("-Xlint:all")
+}
+EOF
+    assert_tier_preview_output "preview: Gradle ignores --enable-preview inside unrelated string literals" "$dir" "25" "25" "false"
+}
+
 test_crlf_maven_preview() {
     dir="$TMP_ROOT/maven-crlf-preview"
     mkdir -p "$dir"
@@ -285,50 +376,11 @@ test_crlf_maven_preview() {
     assert_tier_preview_output "preview: CRLF pom.xml --enable-preview" "$dir" "25" "25" "true"
 }
 
-check_relative_links_in_file() {
-    md_file=$1
-    base_dir=$(dirname -- "$md_file")
-    links=$(awk '
-        {
-            line = $0
-            while (match(line, /\]\([^)]+\)/)) {
-                target = substr(line, RSTART + 2, RLENGTH - 3)
-                print target
-                line = substr(line, RSTART + RLENGTH)
-            }
-        }
-    ' "$md_file")
-
-    for link in $links; do
-        case "$link" in
-            http://*|https://*|mailto:*|\#*)
-                continue
-                ;;
-        esac
-        clean_link=${link%%#*}
-        if [ ! -e "$base_dir/$clean_link" ]; then
-            printf '%s\n' "$clean_link"
-            return 1
-        fi
-    done
-    return 0
-}
-
 test_skill_cumulative_links_and_yaml() {
     test_name="package: SKILL.md YAML frontmatter and all 4 cumulative reference links"
 
-    first_line=$(sed -n '1p' "$SKILL_FILE")
-    closing_line=$(awk 'NR > 1 && $0 == "---" { print NR; exit }' "$SKILL_FILE")
-    if [ "$first_line" != "---" ] || [ -z "$closing_line" ]; then
-        fail "$test_name (invalid YAML frontmatter delimiters)"
-        return
-    fi
-
-    frontmatter=$(sed -n "2,$((closing_line - 1))p" "$SKILL_FILE")
-    name_val=$(printf '%s\n' "$frontmatter" | sed -n 's/^name:[[:space:]]*//p' | head -n 1)
-    desc_val=$(printf '%s\n' "$frontmatter" | sed -n 's/^description:[[:space:]]*//p' | head -n 1)
-    if [ "$name_val" != "modern-java" ] || [ -z "$desc_val" ]; then
-        fail "$test_name (invalid frontmatter name/description)"
+    if ! fm_err=$(validate_skill_frontmatter "$SKILL_FILE" "modern-java"); then
+        fail "$test_name ($fm_err)"
         return
     fi
 
@@ -348,7 +400,7 @@ test_skill_cumulative_links_and_yaml() {
         "$SKILL_DIR/references/java-17.md" \
         "$SKILL_DIR/references/java-21.md" \
         "$SKILL_DIR/references/java-25.md"; do
-        if broken=$(check_relative_links_in_file "$doc"); [ -n "$broken" ]; then
+        if ! broken=$(check_relative_links_in_file "$doc"); then
             fail "$test_name (broken relative link '$broken' in $doc)"
             return
         fi
@@ -562,14 +614,19 @@ test_non_lts_23_maps_to_21
 test_post_25_maps_to_25
 test_maven_java_7_floor_8
 test_maven_java_8_numeric
-test_maven_java_9_maps_to_11
+test_maven_java_9_maps_to_8
+test_gradle_java_10_maps_to_8
 test_maven_preview_compiler_args_arg
 test_maven_preview_compiler_argument
 test_maven_preview_omitted_and_commented
+test_maven_preview_ignores_other_plugins
 test_gradle_groovy_preview_compiler_args
 test_gradle_groovy_preview_jvm_args
 test_gradle_kotlin_preview_multiline
 test_gradle_preview_omitted_and_commented
+test_gradle_module_preview_preserved_with_conventions
+test_gradle_module_preview_preserved_with_ancestor_subprojects
+test_gradle_preview_ignores_unrelated_string_literals
 test_crlf_maven_preview
 test_skill_cumulative_links_and_yaml
 test_skill_entrypoint_rules

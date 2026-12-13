@@ -6,32 +6,14 @@ SKILL_DIR="$REPO_ROOT/skills/modern-java"
 SKILL_FILE="$SKILL_DIR/SKILL.md"
 DETECTOR="$SKILL_DIR/scripts/detect-jdk.sh"
 
-PASS_COUNT=0
-FAIL_COUNT=0
-TMP_ROOT=$(mktemp -d)
-trap 'rm -rf "$TMP_ROOT"' EXIT
-
-pass() {
-    PASS_COUNT=$((PASS_COUNT + 1))
-    printf 'PASS: %s\n' "$1"
-}
-
-fail() {
-    FAIL_COUNT=$((FAIL_COUNT + 1))
-    printf 'FAIL: %s\n' "$1" >&2
-}
+. "$REPO_ROOT/tests/lib.sh"
+init_test_env
 
 assert_file_exists() {
     if [ -f "$1" ]; then
         return 0
     fi
     return 1
-}
-
-get_kv() {
-    key=$1
-    output=$2
-    printf '%s\n' "$output" | awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'
 }
 
 make_no_java_bin() {
@@ -90,60 +72,21 @@ test_skill_package_structure() {
         return
     fi
 
-    first_line=$(sed -n '1p' "$SKILL_FILE")
-    if [ "$first_line" != "---" ]; then
-        fail "$test_name (missing opening --- frontmatter delimiter)"
+    if ! fm_err=$(validate_skill_frontmatter "$SKILL_FILE" "modern-java"); then
+        fail "$test_name ($fm_err)"
         return
     fi
 
-    closing_line=$(awk 'NR > 1 && $0 == "---" { print NR; exit }' "$SKILL_FILE")
-    if [ -z "$closing_line" ]; then
-        fail "$test_name (missing closing --- frontmatter delimiter)"
-        return
-    fi
-
-    frontmatter=$(sed -n "2,$((closing_line - 1))p" "$SKILL_FILE")
-    name_val=$(printf '%s\n' "$frontmatter" | sed -n 's/^name:[[:space:]]*//p' | head -n 1)
-    desc_val=$(printf '%s\n' "$frontmatter" | sed -n 's/^description:[[:space:]]*//p' | head -n 1)
-
-    if [ "$name_val" != "modern-java" ]; then
-        fail "$test_name (expected frontmatter name: modern-java, got '$name_val')"
-        return
-    fi
-
-    if [ -z "$desc_val" ]; then
-        fail "$test_name (missing non-empty frontmatter description)"
-        return
-    fi
-
-    links=$(awk '
-        {
-            line = $0
-            while (match(line, /\]\([^)]+\)/)) {
-                target = substr(line, RSTART + 2, RLENGTH - 3)
-                print target
-                line = substr(line, RSTART + RLENGTH)
-            }
-        }
-    ' "$SKILL_FILE")
-
+    links=$(extract_markdown_links "$SKILL_FILE")
     if [ -z "$links" ]; then
         fail "$test_name (expected relative links in SKILL.md)"
         return
     fi
 
-    for link in $links; do
-        case "$link" in
-            http://*|https://*|mailto:*|\#*)
-                continue
-                ;;
-        esac
-        clean_link=${link%%#*}
-        if [ ! -e "$SKILL_DIR/$clean_link" ]; then
-            fail "$test_name (broken relative link: $clean_link)"
-            return
-        fi
-    done
+    if ! broken=$(check_relative_links_in_file "$SKILL_FILE"); then
+        fail "$test_name (broken relative link: $broken)"
+        return
+    fi
 
     if [ ! -x "$DETECTOR" ]; then
         fail "$test_name (detector script is not executable: $DETECTOR)"
@@ -155,7 +98,7 @@ test_skill_package_structure() {
 
 test_skill_windows_and_monorepo_docs() {
     test_name="skill package: Windows fallback, platform wrappers, and monorepo guidance"
-    for needle in "PowerShell" "CMD" "mvnw.cmd" "gradlew.bat" "./mvnw" "./gradlew" "mvn" "gradle" "monorepo" "standalone"; do
+    for needle in "PowerShell" "CMD" "mvnw.cmd" "gradlew.bat" "./mvnw" "./gradlew" "mvn" "gradle" "monorepo" "standalone" "switching to a different Java"; do
         if ! grep -qiF "$needle" "$SKILL_FILE"; then
             fail "$test_name (missing '$needle' in SKILL.md)"
             return
@@ -204,6 +147,8 @@ test_skill_package_scripts_and_sh_syntax() {
             fail "$test_name (not executable: $script)"
             return
         fi
+    done
+    for script in "$DETECTOR" "$REPO_ROOT/tests/lib.sh" "$REPO_ROOT/tests/run-tests.sh" "$REPO_ROOT/tests/test-tiers-preview.sh"; do
         if ! sh -n "$script" 2>/dev/null; then
             fail "$test_name (sh -n failed: $script)"
             return
@@ -798,6 +743,59 @@ EOF
         "$api_dir"
 }
 
+test_gradle_version_catalog_scoped_to_versions_and_escaped() {
+    root="$TMP_ROOT/gradle-catalog-scoped"
+    mkdir -p "$root/.git" "$root/gradle" "$root/services/svc"
+    cat >"$root/gradle/libs.versions.toml" <<'EOF'
+[libraries]
+javaXversion = "com.example:x:9.0.0"
+java.version = "com.example:dot:9.0.0"
+
+[versions]
+java-version = "17"
+EOF
+    cat >"$root/services/svc/build.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(libs.versions.java.version.get()))
+    }
+}
+EOF
+    svc_dir=$(CDPATH= cd -- "$root/services/svc" && pwd)
+    assert_detector_output \
+        "detector: TOML lookup scopes to [versions] and escapes dots in alias_key" \
+        "$root/services/svc" \
+        "17" \
+        "17" \
+        "gradle/libs.versions.toml:versions.java-version" \
+        "$svc_dir"
+
+    libs_only="$TMP_ROOT/gradle-catalog-libs-only"
+    mkdir -p "$libs_only/.git" "$libs_only/gradle" "$libs_only/app"
+    cat >"$libs_only/gradle/libs.versions.toml" <<'EOF'
+[libraries]
+java = "9"
+java.version = "9"
+onlyInLibs = "9"
+
+[versions]
+spring = "3.2.0"
+EOF
+    cat >"$libs_only/app/build.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(libs.versions.java.version.get()))
+    }
+}
+EOF
+    no_java=$(make_no_java_bin)
+    if env -i PATH="$no_java" HOME="${HOME:-}" "$DETECTOR" "$libs_only/app" >/dev/null 2>&1; then
+        fail "detector: TOML lookup must not match keys from [libraries]"
+        return
+    fi
+    pass "detector: TOML lookup ignores keys defined only in [libraries]"
+}
+
 # Slice 4 (Ticket 02): Gradle buildSrc / build-logic convention plugins
 test_gradle_buildsrc_convention_plugin() {
     root="$TMP_ROOT/gradle-buildsrc"
@@ -894,6 +892,41 @@ EOF
         "17" \
         "build.gradle:sourceCompatibility" \
         "$lib_dir"
+}
+
+test_gradle_conventions_ignore_block_commented_plugin_id() {
+    root="$TMP_ROOT/gradle-block-comment-plugin"
+    mkdir -p "$root/.git" "$root/build-logic/src/main/kotlin" "$root/services/app"
+    cat >"$root/build-logic/src/main/kotlin/a-legacy.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(8))
+    }
+}
+EOF
+    cat >"$root/build-logic/src/main/kotlin/z-modern.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    }
+}
+EOF
+    cat >"$root/services/app/build.gradle.kts" <<'EOF'
+plugins {
+    /*
+       id("a-legacy")
+    */
+    id("z-modern")
+}
+EOF
+    app_dir=$(CDPATH= cd -- "$root/services/app" && pwd)
+    assert_detector_output \
+        "detector: Gradle convention matching ignores block-commented plugin IDs" \
+        "$root/services/app" \
+        "21" \
+        "21" \
+        "build-logic/src/main/kotlin/z-modern.gradle.kts:JavaLanguageVersion.of" \
+        "$app_dir"
 }
 
 # Slice 5 (Ticket 02): Toolchain pin files precedence & build override
@@ -1087,9 +1120,11 @@ test_maven_parent_pom_custom_relpath_and_props
 test_maven_empty_relative_path_stops_parent
 test_gradle_version_catalog_refs
 test_gradle_version_catalog_implicit_fallback
+test_gradle_version_catalog_scoped_to_versions_and_escaped
 test_gradle_buildsrc_convention_plugin
 test_gradle_build_logic_multiple_conventions
 test_gradle_ancestor_subprojects_fallback
+test_gradle_conventions_ignore_block_commented_plugin_id
 test_toolchain_pin_precedence
 test_toolchain_pin_module_fallback_and_build_override
 test_java_version_fallback_and_precedence
