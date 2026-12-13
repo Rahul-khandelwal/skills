@@ -12,6 +12,8 @@ else
     exit 1
 fi
 module_dir=$start_dir
+NL='
+'
 
 normalize_major() {
     raw=$(printf '%s' "$1" | tr -d ' \t\r\n"'\''')
@@ -189,7 +191,7 @@ resolve_tier() {
         printf '21\n'
     elif [ "$major" -ge 17 ] 2>/dev/null; then
         printf '17\n'
-    elif [ "$major" -ge 9 ] 2>/dev/null; then
+    elif [ "$major" -ge 11 ] 2>/dev/null; then
         printf '11\n'
     else
         printf '8\n'
@@ -222,13 +224,11 @@ detect_maven_preview() {
     strip_xml_comments "$pom" | awk '
         BEGIN { in_args = 0; in_plugin = 0; is_compiler = 0; in_config = 0; found = 0 }
         {
-            if (index($0, "<compilerArgs") > 0 || index($0, "<compilerArg>") > 0 || index($0, "<compilerArgument") > 0) {
-                in_args = 1
-            }
             if (index($0, "<plugin") > 0) {
                 in_plugin = 1
                 is_compiler = 0
                 in_config = 0
+                in_args = 0
             }
             if (in_plugin && index($0, "maven-compiler-plugin") > 0) {
                 is_compiler = 1
@@ -236,7 +236,10 @@ detect_maven_preview() {
             if (in_plugin && is_compiler && index($0, "<configuration") > 0) {
                 in_config = 1
             }
-            if ((in_args || (in_plugin && is_compiler && in_config)) && index($0, "--enable-preview") > 0) {
+            if (in_plugin && is_compiler && (index($0, "<compilerArgs") > 0 || index($0, "<compilerArg>") > 0 || index($0, "<compilerArgument") > 0)) {
+                in_args = 1
+            }
+            if (in_plugin && is_compiler && (in_config || in_args) && index($0, "--enable-preview") > 0) {
                 found = 1
                 exit
             }
@@ -250,6 +253,7 @@ detect_maven_preview() {
                 in_plugin = 0
                 is_compiler = 0
                 in_config = 0
+                in_args = 0
             }
         }
         END { print (found ? "true" : "false") }
@@ -266,10 +270,19 @@ resolve_maven_value() {
                 prop_name=${val#\$\{}
                 prop_name=${prop_name%\}}
                 resolved=""
-                OLD_IFS=$IFS
-                IFS='
-'
-                for pom_entry in $pom_chain; do
+                rest_chain=$pom_chain
+                while [ -n "$rest_chain" ]; do
+                    case "$rest_chain" in
+                        *"$NL"*)
+                            pom_entry=${rest_chain%%"$NL"*}
+                            rest_chain=${rest_chain#*"$NL"}
+                            ;;
+                        *)
+                            pom_entry=$rest_chain
+                            rest_chain=""
+                            ;;
+                    esac
+                    [ -n "$pom_entry" ] || continue
                     pom_file=${pom_entry%%|*}
                     found=$(extract_xml_tag "$pom_file" "$prop_name")
                     if [ -n "$found" ]; then
@@ -277,7 +290,6 @@ resolve_maven_value() {
                         break
                     fi
                 done
-                IFS=$OLD_IFS
                 if [ -z "$resolved" ] || [ "$resolved" = "$val" ]; then
                     break
                 fi
@@ -346,10 +358,19 @@ detect_maven() {
     pom_chain=$(build_pom_chain "$root_pom")
 
     preview=false
-    OLD_IFS=$IFS
-    IFS='
-'
-    for pom_entry in $pom_chain; do
+    rest_chain=$pom_chain
+    while [ -n "$rest_chain" ]; do
+        case "$rest_chain" in
+            *"$NL"*)
+                pom_entry=${rest_chain%%"$NL"*}
+                rest_chain=${rest_chain#*"$NL"}
+                ;;
+            *)
+                pom_entry=$rest_chain
+                rest_chain=""
+                ;;
+        esac
+        [ -n "$pom_entry" ] || continue
         pom_p=${pom_entry%%|*}
         if [ "$(detect_maven_preview "$pom_p")" = "true" ]; then
             preview=true
@@ -357,7 +378,19 @@ detect_maven() {
         fi
     done
 
-    for pom_entry in $pom_chain; do
+    rest_chain=$pom_chain
+    while [ -n "$rest_chain" ]; do
+        case "$rest_chain" in
+            *"$NL"*)
+                pom_entry=${rest_chain%%"$NL"*}
+                rest_chain=${rest_chain#*"$NL"}
+                ;;
+            *)
+                pom_entry=$rest_chain
+                rest_chain=""
+                ;;
+        esac
+        [ -n "$pom_entry" ] || continue
         pom=${pom_entry%%|*}
         pom_label=${pom_entry#*|}
 
@@ -365,7 +398,6 @@ detect_maven() {
         if [ -n "$raw_ver" ]; then
             raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
             if emit_if_valid "$raw_ver" "$pom_label:maven.compiler.release" "$preview"; then
-                IFS=$OLD_IFS
                 return 0
             fi
         fi
@@ -375,7 +407,6 @@ detect_maven() {
             if [ -n "$raw_ver" ]; then
                 raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
                 if emit_if_valid "$raw_ver" "$pom_label:maven-compiler-plugin.$tag" "$preview"; then
-                    IFS=$OLD_IFS
                     return 0
                 fi
             fi
@@ -386,19 +417,17 @@ detect_maven() {
             if [ -n "$raw_ver" ]; then
                 raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
                 if emit_if_valid "$raw_ver" "$pom_label:$tag" "$preview"; then
-                    IFS=$OLD_IFS
                     return 0
                 fi
             fi
         done
     done
-    IFS=$OLD_IFS
 
     return 1
 }
 
 normalize_gradle_value() {
-    val=$(printf '%s' "$1" | sed -e 's/[[:space:]]*\/\/.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    val=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     case "$val" in
         *JavaVersion.VERSION_*)
             ver=${val#*JavaVersion.VERSION_}
@@ -434,35 +463,63 @@ should_skip_dir() {
     return 1
 }
 
-find_libs_versions_toml() {
-    d=$1
+walk_up() {
+    walk_dir=$1
+    walk_cb=$2
+    shift 2
     while :; do
-        if should_skip_dir "$d"; then
+        if should_skip_dir "$walk_dir"; then
             break
         fi
-        if [ -f "$d/gradle/libs.versions.toml" ]; then
-            printf '%s\n' "$d/gradle/libs.versions.toml"
+        if "$walk_cb" "$walk_dir" "$@"; then
             return 0
+        else
+            walk_rc=$?
+            if [ "$walk_rc" -eq 2 ]; then
+                return 2
+            fi
         fi
-        if at_walk_boundary "$d"; then
+        if at_walk_boundary "$walk_dir"; then
             break
         fi
-        p=$(dirname -- "$d")
-        if [ "$p" = "$d" ]; then
+        walk_parent=$(dirname -- "$walk_dir")
+        if [ "$walk_parent" = "$walk_dir" ]; then
             break
         fi
-        d=$p
+        walk_dir=$walk_parent
     done
     return 1
+}
+
+check_libs_versions_toml_dir() {
+    if [ -f "$1/gradle/libs.versions.toml" ]; then
+        printf '%s\n' "$1/gradle/libs.versions.toml"
+        return 0
+    fi
+    return 1
+}
+
+find_libs_versions_toml() {
+    walk_up "$1" check_libs_versions_toml_dir
+}
+
+toml_key_variants() {
+    printf '%s|%s|%s\n' \
+        "$1" \
+        "$(printf '%s' "$1" | tr '.' '-')" \
+        "$(printf '%s' "$1" | tr '.' '_')"
 }
 
 lookup_toml_version() {
     toml_file=$1
     alias_key=$2
-    dash_key=$(printf '%s' "$alias_key" | tr '.' '-')
-    under_key=$(printf '%s' "$alias_key" | tr '.' '_')
+    variants=$(toml_key_variants "$alias_key")
+    k1=${variants%%|*}
+    k_rest=${variants#*|}
+    k2=${k_rest%%|*}
+    k3=${k_rest#*|}
 
-    tr -d '\r' <"$toml_file" | awk -v k1="$alias_key" -v k2="$dash_key" -v k3="$under_key" '
+    tr -d '\r' <"$toml_file" | awk -v k1="$k1" -v k2="$k2" -v k3="$k3" -v sq="'" '
         BEGIN { in_versions = 0 }
         {
             line = $0
@@ -487,7 +544,10 @@ lookup_toml_version() {
             }
             key = substr(line, 1, eq - 1)
             gsub(/^[ \t]+|[ \t]+$/, "", key)
-            gsub(/^["'\'']|["'\'']$/, "", key)
+            if ((substr(key, 1, 1) == "\"" && substr(key, length(key), 1) == "\"") || \
+                (substr(key, 1, 1) == sq && substr(key, length(key), 1) == sq)) {
+                key = substr(key, 2, length(key) - 2)
+            }
             if (key == k1 || key == k2 || key == k3) {
                 val = substr(line, eq + 1)
                 gsub(/^[ \t]+/, "", val)
@@ -495,20 +555,20 @@ lookup_toml_version() {
                     rest = substr(val, 2)
                     q = index(rest, "\"")
                     if (q > 0) {
-                        print substr(rest, 1, q - 1)
+                        print key "|" substr(rest, 1, q - 1)
                         exit
                     }
-                } else if (substr(val, 1, 1) == "\047") {
+                } else if (substr(val, 1, 1) == sq) {
                     rest = substr(val, 2)
-                    q = index(rest, "\047")
+                    q = index(rest, sq)
                     if (q > 0) {
-                        print substr(rest, 1, q - 1)
+                        print key "|" substr(rest, 1, q - 1)
                         exit
                     }
                 } else {
                     sub(/[ \t]*#.*$/, "", val)
                     gsub(/[ \t]+$/, "", val)
-                    print val
+                    print key "|" val
                     exit
                 }
             }
@@ -568,13 +628,19 @@ extract_catalog_aliases_from_gradle() {
                 }
             }
         '
-        printf '%s\n' "$clean_content" | awk '
+        printf '%s\n' "$clean_content" | awk -v sq="'" '
+            BEGIN {
+                q = "[\"" sq "]"
+                pat = "findVersion\\([ \t]*" q "[a-zA-Z0-9_.-]+" q "[ \t]*\\)"
+                lead = "^findVersion\\([ \t]*" q
+                trail = q "[ \t]*\\)$"
+            }
             {
                 line = $0
-                while (match(line, /findVersion\([ \t]*["\047][a-zA-Z0-9_.-]+["\047][ \t]*\)/)) {
+                while (match(line, pat)) {
                     seg = substr(line, RSTART, RLENGTH)
-                    sub(/^findVersion\([ \t]*["\047]/, "", seg)
-                    sub(/["\047][ \t]*\)$/, "", seg)
+                    sub(lead, "", seg)
+                    sub(trail, "", seg)
                     if (seg != "") {
                         print seg
                     }
@@ -584,18 +650,52 @@ extract_catalog_aliases_from_gradle() {
         '
     }
 }
+
+detect_gradle_preview() {
+    clean_content=$1
+    printf '%s\n' "$clean_content" | awk '
+        BEGIN { in_ctx = 0; depth = 0; found = 0 }
+        {
+            line = $0
+            is_ctx_line = (line ~ /(compilerArgs|jvmArgs|applicationDefaultJvmArgs|allJvmArgs|compilerArgumentProviders)/) || \
+                          (line ~ /options\./ && line ~ /(add|addAll|\+=|<<|=)/)
+            if (is_ctx_line) {
+                in_ctx = 1
+            }
+            if (in_ctx) {
+                if (line ~ /(^|[^a-zA-Z0-9_-])--enable-preview([^a-zA-Z0-9_-]|$)/) {
+                    found = 1
+                    exit
+                }
+                n = length(line)
+                for (i = 1; i <= n; i++) {
+                    ch = substr(line, i, 1)
+                    if (ch == "(" || ch == "[") {
+                        depth++
+                    } else if (ch == ")" || ch == "]") {
+                        if (depth > 0) {
+                            depth--
+                        }
+                    }
+                }
+                if (depth == 0 && line !~ /[(=+\[,<][ \t]*$/) {
+                    in_ctx = 0
+                }
+            }
+        }
+        END { print (found ? "true" : "false") }
+    '
+}
+
 detect_gradle_file() {
     gradle_file=$1
     gradle_name=$2
+    preview_override=${3:-false}
     clean_content=$(strip_gradle_comments "$gradle_file")
-    case "$clean_content" in
-        *--enable-preview*)
-            preview=true
-            ;;
-        *)
-            preview=false
-            ;;
-    esac
+    preview=$preview_override
+    if [ "$preview" != "true" ]; then
+        preview=$(detect_gradle_preview "$clean_content")
+    fi
 
     # 1. JavaLanguageVersion.of(...)
     raw_ver=$(printf '%s\n' "$clean_content" | sed -n 's/.*JavaLanguageVersion\.of([[:space:]]*["'\'']\{0,1\}\([0-9.][0-9.]*\)["'\'']\{0,1\}[[:space:]]*).*/\1/p' | head -n 1)
@@ -632,18 +732,10 @@ detect_gradle_file() {
         toml_file=$(find_libs_versions_toml "$(dirname -- "$gradle_file")" || true)
         if [ -n "$toml_file" ]; then
             for alias_key in $aliases; do
-                raw_ver=$(lookup_toml_version "$toml_file" "$alias_key")
-                if [ -n "$raw_ver" ]; then
-                    dash_key=$(printf '%s' "$alias_key" | tr '.' '-')
-                    under_key=$(printf '%s' "$alias_key" | tr '.' '_')
-                    matched_key=$alias_key
-                    if ! tr -d '\r' <"$toml_file" | grep -q "^[[:space:]]*${alias_key}[[:space:]]*="; then
-                        if tr -d '\r' <"$toml_file" | grep -q "^[[:space:]]*${dash_key}[[:space:]]*="; then
-                            matched_key=$dash_key
-                        elif tr -d '\r' <"$toml_file" | grep -q "^[[:space:]]*${under_key}[[:space:]]*="; then
-                            matched_key=$under_key
-                        fi
-                    fi
+                entry=$(lookup_toml_version "$toml_file" "$alias_key")
+                if [ -n "$entry" ]; then
+                    matched_key=${entry%%|*}
+                    raw_ver=${entry#*|}
                     if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$matched_key" "$preview"; then
                         return 0
                     fi
@@ -663,9 +755,11 @@ detect_gradle_catalog_fallback() {
         return 1
     fi
     for key in java jdk jvmToolchain jvm-toolchain jvm_toolchain javaVersion java-version java_version jdkVersion jdk-version jdk_version; do
-        raw_ver=$(lookup_toml_version "$toml_file" "$key")
-        if [ -n "$raw_ver" ]; then
-            if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$key" "$preview_flag"; then
+        entry=$(lookup_toml_version "$toml_file" "$key")
+        if [ -n "$entry" ]; then
+            matched_key=${entry%%|*}
+            raw_ver=${entry#*|}
+            if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$matched_key" "$preview_flag"; then
                 return 0
             fi
         fi
@@ -675,13 +769,19 @@ detect_gradle_catalog_fallback() {
 
 extract_applied_plugin_ids() {
     gradle_file=$1
-    tr -d '\r' <"$gradle_file" | sed -e 's/\/\/.*$//' | awk '
+    strip_gradle_comments "$gradle_file" | awk -v sq="'" '
+        BEGIN {
+            q = "[\"" sq "]"
+            pat = "id[ \t]*(\\([ \t]*)?" q "[a-zA-Z0-9_.-]+" q
+            lead = "^id[ \t]*(\\([ \t]*)?" q
+            trail = q "$"
+        }
         {
             line = $0
-            while (match(line, /id[ \t]*(\([ \t]*)?["\047][a-zA-Z0-9_.-]+["\047]/)) {
+            while (match(line, pat)) {
                 seg = substr(line, RSTART, RLENGTH)
-                sub(/^id[ \t]*(\([ \t]*)?["\047]/, "", seg)
-                sub(/["\047]$/, "", seg)
+                sub(lead, "", seg)
+                sub(trail, "", seg)
                 if (seg != "") {
                     print seg
                 }
@@ -706,7 +806,7 @@ file_matches_plugin_id() {
         if [ "$base_stem" = "$pid" ] || [ "$base_stem" = "$short_pid" ]; then
             return 0
         fi
-        if tr -d '\r' <"$cand_file" | grep -qF "$pid"; then
+        if tr -d '\r' <"$cand_file" | grep -qF -- "$pid"; then
             return 0
         fi
     done
@@ -716,6 +816,7 @@ file_matches_plugin_id() {
 scan_convention_dir() {
     root_dir=$1
     plugin_ids=$2
+    mod_preview=${3:-false}
     files=""
     for sub in "$root_dir/buildSrc/src" "$root_dir/build-logic"; do
         if [ -d "$sub" ]; then
@@ -726,8 +827,7 @@ scan_convention_dir() {
                 if [ -z "$files" ]; then
                     files=$found
                 else
-                    files="${files}
-${found}"
+                    files="${files}${NL}${found}"
                 fi
             fi
         fi
@@ -737,88 +837,93 @@ ${found}"
         return 1
     fi
 
-    OLD_IFS=$IFS
-    IFS='
-'
     if [ -n "$plugin_ids" ]; then
-        for cf in $files; do
+        rest_files=$files
+        while [ -n "$rest_files" ]; do
+            case "$rest_files" in
+                *"$NL"*)
+                    cf=${rest_files%%"$NL"*}
+                    rest_files=${rest_files#*"$NL"}
+                    ;;
+                *)
+                    cf=$rest_files
+                    rest_files=""
+                    ;;
+            esac
+            [ -n "$cf" ] || continue
             if file_matches_plugin_id "$cf" "$plugin_ids"; then
                 rel_label=${cf#"$root_dir"/}
-                if detect_gradle_file "$cf" "$rel_label"; then
-                    IFS=$OLD_IFS
+                if detect_gradle_file "$cf" "$rel_label" "$mod_preview"; then
                     return 0
                 fi
             fi
         done
     fi
 
-    for cf in $files; do
+    rest_files=$files
+    while [ -n "$rest_files" ]; do
+        case "$rest_files" in
+            *"$NL"*)
+                cf=${rest_files%%"$NL"*}
+                rest_files=${rest_files#*"$NL"}
+                ;;
+            *)
+                cf=$rest_files
+                rest_files=""
+                ;;
+        esac
+        [ -n "$cf" ] || continue
         rel_label=${cf#"$root_dir"/}
-        if detect_gradle_file "$cf" "$rel_label"; then
-            IFS=$OLD_IFS
+        if detect_gradle_file "$cf" "$rel_label" "$mod_preview"; then
             return 0
         fi
     done
-    IFS=$OLD_IFS
+    return 1
+}
+
+check_gradle_convention_dir() {
+    if [ -d "$1/buildSrc/src" ] || [ -d "$1/build-logic" ]; then
+        if scan_convention_dir "$1" "$2" "$3"; then
+            return 0
+        fi
+    fi
     return 1
 }
 
 detect_gradle_conventions() {
     from_dir=$1
     mod_gradle_file=$2
+    mod_preview=${3:-false}
     plugin_ids=$(extract_applied_plugin_ids "$mod_gradle_file")
+    walk_up "$from_dir" check_gradle_convention_dir "$plugin_ids" "$mod_preview"
+}
 
-    d=$from_dir
-    while :; do
-        if should_skip_dir "$d"; then
-            break
-        fi
-        if [ -d "$d/buildSrc/src" ] || [ -d "$d/build-logic" ]; then
-            if scan_convention_dir "$d" "$plugin_ids"; then
-                return 0
+check_gradle_ancestor_dir() {
+    d=$1
+    mod_preview=$2
+    if [ -f "$d/settings.gradle" ] || [ -f "$d/settings.gradle.kts" ]; then
+        for gname in build.gradle build.gradle.kts; do
+            if [ -f "$d/$gname" ]; then
+                if detect_gradle_file "$d/$gname" "$gname" "$mod_preview"; then
+                    return 0
+                fi
             fi
-        fi
-        if at_walk_boundary "$d"; then
-            break
-        fi
-        p=$(dirname -- "$d")
-        if [ "$p" = "$d" ]; then
-            break
-        fi
-        d=$p
-    done
+        done
+    fi
     return 1
 }
 
 detect_gradle_ancestor_build() {
     from_dir=$1
+    mod_preview=${2:-false}
     if at_walk_boundary "$from_dir"; then
         return 1
     fi
-    d=$(dirname -- "$from_dir")
-    while :; do
-        if should_skip_dir "$d" || [ "$d" = "$from_dir" ]; then
-            break
-        fi
-        if [ -f "$d/settings.gradle" ] || [ -f "$d/settings.gradle.kts" ]; then
-            for gname in build.gradle build.gradle.kts; do
-                if [ -f "$d/$gname" ]; then
-                    if detect_gradle_file "$d/$gname" "$gname"; then
-                        return 0
-                    fi
-                fi
-            done
-        fi
-        if at_walk_boundary "$d"; then
-            break
-        fi
-        p=$(dirname -- "$d")
-        if [ "$p" = "$d" ]; then
-            break
-        fi
-        d=$p
-    done
-    return 1
+    parent=$(dirname -- "$from_dir")
+    if [ "$parent" = "$from_dir" ]; then
+        return 1
+    fi
+    walk_up "$parent" check_gradle_ancestor_dir "$mod_preview"
 }
 
 detect_gradle_module() {
@@ -831,16 +936,9 @@ detect_gradle_module() {
     fi
 
     mod_clean=$(strip_gradle_comments "$gradle_file")
-    case "$mod_clean" in
-        *--enable-preview*)
-            mod_preview=true
-            ;;
-        *)
-            mod_preview=false
-            ;;
-    esac
+    mod_preview=$(detect_gradle_preview "$mod_clean")
 
-    if detect_gradle_conventions "$mod_dir" "$gradle_file"; then
+    if detect_gradle_conventions "$mod_dir" "$gradle_file" "$mod_preview"; then
         return 0
     fi
 
@@ -848,7 +946,7 @@ detect_gradle_module() {
         return 0
     fi
 
-    if detect_gradle_ancestor_build "$mod_dir"; then
+    if detect_gradle_ancestor_build "$mod_dir" "$mod_preview"; then
         return 0
     fi
 
@@ -924,8 +1022,11 @@ detect_tool_versions() {
 
 detect_mise_toml() {
     file=$1
-    raw=$(tr -d '\r' <"$file" | awk '
-        BEGIN { in_tools = 0 }
+    raw=$(tr -d '\r' <"$file" | awk -v sq="'" '
+        BEGIN {
+            in_tools = 0
+            q_pat = "[\"" sq "][^\"" sq "]+[\"" sq "]"
+        }
         {
             line = $0
             sub(/^[ \t]+/, "", line)
@@ -941,7 +1042,7 @@ detect_mise_toml() {
             if (!in_tools) next
             if (line ~ /^java[ \t]*=/) {
                 sub(/^java[ \t]*=[ \t]*/, "", line)
-                if (match(line, /["\047][^"\047]+["\047]/)) {
+                if (match(line, q_pat)) {
                     val = substr(line, RSTART + 1, RLENGTH - 2)
                     print val
                     exit
@@ -984,42 +1085,25 @@ detect_java_version_file() {
     return 1
 }
 
-detect_toolchain_files() {
+check_toolchain_dir() {
     d=$1
-    while :; do
-        if should_skip_dir "$d"; then
-            break
-        fi
-        if [ -f "$d/.sdkmanrc" ]; then
-            if detect_sdkmanrc "$d/.sdkmanrc"; then
-                return 0
-            fi
-        fi
-        if [ -f "$d/.tool-versions" ]; then
-            if detect_tool_versions "$d/.tool-versions"; then
-                return 0
-            fi
-        fi
-        if [ -f "$d/mise.toml" ]; then
-            if detect_mise_toml "$d/mise.toml"; then
-                return 0
-            fi
-        fi
-        if [ -f "$d/.java-version" ]; then
-            if detect_java_version_file "$d/.java-version"; then
-                return 0
-            fi
-        fi
-        if at_walk_boundary "$d"; then
-            break
-        fi
-        p=$(dirname -- "$d")
-        if [ "$p" = "$d" ]; then
-            break
-        fi
-        d=$p
-    done
+    if [ -f "$d/.sdkmanrc" ] && detect_sdkmanrc "$d/.sdkmanrc"; then
+        return 0
+    fi
+    if [ -f "$d/.tool-versions" ] && detect_tool_versions "$d/.tool-versions"; then
+        return 0
+    fi
+    if [ -f "$d/mise.toml" ] && detect_mise_toml "$d/mise.toml"; then
+        return 0
+    fi
+    if [ -f "$d/.java-version" ] && detect_java_version_file "$d/.java-version"; then
+        return 0
+    fi
     return 1
+}
+
+detect_toolchain_files() {
+    walk_up "$1" check_toolchain_dir
 }
 
 parse_java_version_output() {
@@ -1051,40 +1135,33 @@ detect_java_runtime() {
     return 1
 }
 
-# Walk upward to find the nearest enclosing Maven or Gradle module
-cur_dir=$start_dir
-while :; do
-    if should_skip_dir "$cur_dir"; then
-        break
-    fi
-
-    if [ -f "$cur_dir/pom.xml" ]; then
-        module_dir=$cur_dir
+check_module_dir() {
+    d=$1
+    if [ -f "$d/pom.xml" ]; then
+        module_dir=$d
         if detect_maven "$module_dir/pom.xml"; then
-            exit 0
+            return 0
         fi
-        break
+        return 2
     fi
 
     for gradle_name in build.gradle build.gradle.kts; do
-        if [ -f "$cur_dir/$gradle_name" ]; then
-            module_dir=$cur_dir
+        if [ -f "$d/$gradle_name" ]; then
+            module_dir=$d
             if detect_gradle_module "$module_dir" "$module_dir/$gradle_name" "$gradle_name"; then
-                exit 0
+                return 0
             fi
-            break 2
+            return 2
         fi
     done
 
-    if at_walk_boundary "$cur_dir"; then
-        break
-    fi
-    parent_dir=$(dirname -- "$cur_dir")
-    if [ "$parent_dir" = "$cur_dir" ]; then
-        break
-    fi
-    cur_dir=$parent_dir
-done
+    return 1
+}
+
+# Walk upward to find the nearest enclosing Maven or Gradle module
+if walk_up "$start_dir" check_module_dir; then
+    exit 0
+fi
 
 # Fallback 1: toolchain pin files (.sdkmanrc > .tool-versions > mise.toml > .java-version)
 if detect_toolchain_files "$module_dir"; then
