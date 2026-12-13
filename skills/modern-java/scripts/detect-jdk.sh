@@ -183,30 +183,77 @@ extract_parent_relpath() {
 
 resolve_tier() {
     major=$1
-    if [ "$major" -ge 11 ] 2>/dev/null; then
+    if [ "$major" -ge 25 ] 2>/dev/null; then
+        printf '25\n'
+    elif [ "$major" -ge 21 ] 2>/dev/null; then
+        printf '21\n'
+    elif [ "$major" -ge 17 ] 2>/dev/null; then
+        printf '17\n'
+    elif [ "$major" -ge 9 ] 2>/dev/null; then
         printf '11\n'
     else
-        printf '%s\n' "$major"
+        printf '8\n'
     fi
 }
 
 print_result() {
     printf 'major_version=%s\n' "$1"
     printf 'tier=%s\n' "$2"
-    printf 'source=%s\n' "$3"
-    printf 'module_path=%s\n' "$4"
+    printf 'preview=%s\n' "$3"
+    printf 'source=%s\n' "$4"
+    printf 'module_path=%s\n' "$5"
 }
 
 emit_if_valid() {
     raw_ver=$1
     source_label=$2
+    preview_flag=${3:-false}
     major=$(normalize_major "$raw_ver")
     if [ -n "$major" ]; then
         tier=$(resolve_tier "$major")
-        print_result "$major" "$tier" "$source_label" "$module_dir"
+        print_result "$major" "$tier" "$preview_flag" "$source_label" "$module_dir"
         return 0
     fi
     return 1
+}
+
+detect_maven_preview() {
+    pom=$1
+    strip_xml_comments "$pom" | awk '
+        BEGIN { in_args = 0; in_plugin = 0; is_compiler = 0; in_config = 0; found = 0 }
+        {
+            if (index($0, "<compilerArgs") > 0 || index($0, "<compilerArg>") > 0 || index($0, "<compilerArgument") > 0) {
+                in_args = 1
+            }
+            if (index($0, "<plugin") > 0) {
+                in_plugin = 1
+                is_compiler = 0
+                in_config = 0
+            }
+            if (in_plugin && index($0, "maven-compiler-plugin") > 0) {
+                is_compiler = 1
+            }
+            if (in_plugin && is_compiler && index($0, "<configuration") > 0) {
+                in_config = 1
+            }
+            if ((in_args || (in_plugin && is_compiler && in_config)) && index($0, "--enable-preview") > 0) {
+                found = 1
+                exit
+            }
+            if (index($0, "</compilerArgs>") > 0 || index($0, "</compilerArg>") > 0 || index($0, "</compilerArgument>") > 0) {
+                in_args = 0
+            }
+            if (index($0, "</configuration>") > 0) {
+                in_config = 0
+            }
+            if (index($0, "</plugin>") > 0) {
+                in_plugin = 0
+                is_compiler = 0
+                in_config = 0
+            }
+        }
+        END { print (found ? "true" : "false") }
+    '
 }
 
 resolve_maven_value() {
@@ -298,9 +345,18 @@ detect_maven() {
     root_pom=$1
     pom_chain=$(build_pom_chain "$root_pom")
 
+    preview=false
     OLD_IFS=$IFS
     IFS='
 '
+    for pom_entry in $pom_chain; do
+        pom_p=${pom_entry%%|*}
+        if [ "$(detect_maven_preview "$pom_p")" = "true" ]; then
+            preview=true
+            break
+        fi
+    done
+
     for pom_entry in $pom_chain; do
         pom=${pom_entry%%|*}
         pom_label=${pom_entry#*|}
@@ -308,7 +364,7 @@ detect_maven() {
         raw_ver=$(extract_xml_tag "$pom" "maven.compiler.release")
         if [ -n "$raw_ver" ]; then
             raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
-            if emit_if_valid "$raw_ver" "$pom_label:maven.compiler.release"; then
+            if emit_if_valid "$raw_ver" "$pom_label:maven.compiler.release" "$preview"; then
                 IFS=$OLD_IFS
                 return 0
             fi
@@ -318,7 +374,7 @@ detect_maven() {
             raw_ver=$(extract_compiler_plugin_tag "$pom" "$tag")
             if [ -n "$raw_ver" ]; then
                 raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
-                if emit_if_valid "$raw_ver" "$pom_label:maven-compiler-plugin.$tag"; then
+                if emit_if_valid "$raw_ver" "$pom_label:maven-compiler-plugin.$tag" "$preview"; then
                     IFS=$OLD_IFS
                     return 0
                 fi
@@ -329,7 +385,7 @@ detect_maven() {
             raw_ver=$(extract_xml_tag "$pom" "$tag")
             if [ -n "$raw_ver" ]; then
                 raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
-                if emit_if_valid "$raw_ver" "$pom_label:$tag"; then
+                if emit_if_valid "$raw_ver" "$pom_label:$tag" "$preview"; then
                     IFS=$OLD_IFS
                     return 0
                 fi
@@ -460,6 +516,42 @@ lookup_toml_version() {
     '
 }
 
+strip_gradle_comments() {
+    tr -d '\r' <"$1" | awk '
+        BEGIN { in_block = 0 }
+        {
+            line = $0
+            out = ""
+            while (length(line) > 0) {
+                if (in_block) {
+                    b_end = index(line, "*/")
+                    if (b_end > 0) {
+                        line = substr(line, b_end + 2)
+                        in_block = 0
+                    } else {
+                        line = ""
+                    }
+                } else {
+                    b_start = index(line, "/*")
+                    s_start = index(line, "//")
+                    if (b_start > 0 && (s_start == 0 || b_start < s_start)) {
+                        out = out substr(line, 1, b_start - 1)
+                        line = substr(line, b_start + 2)
+                        in_block = 1
+                    } else if (s_start > 0) {
+                        out = out substr(line, 1, s_start - 1)
+                        line = ""
+                    } else {
+                        out = out line
+                        line = ""
+                    }
+                }
+            }
+            print out
+        }
+    '
+}
+
 extract_catalog_aliases_from_gradle() {
     clean_content=$1
     {
@@ -492,27 +584,34 @@ extract_catalog_aliases_from_gradle() {
         '
     }
 }
-
 detect_gradle_file() {
     gradle_file=$1
     gradle_name=$2
-    clean_content=$(tr -d '\r' <"$gradle_file" | sed -e 's/\/\/.*$//')
+    clean_content=$(strip_gradle_comments "$gradle_file")
+    case "$clean_content" in
+        *--enable-preview*)
+            preview=true
+            ;;
+        *)
+            preview=false
+            ;;
+    esac
 
     # 1. JavaLanguageVersion.of(...)
     raw_ver=$(printf '%s\n' "$clean_content" | sed -n 's/.*JavaLanguageVersion\.of([[:space:]]*["'\'']\{0,1\}\([0-9.][0-9.]*\)["'\'']\{0,1\}[[:space:]]*).*/\1/p' | head -n 1)
-    if emit_if_valid "$raw_ver" "$gradle_name:JavaLanguageVersion.of"; then
+    if emit_if_valid "$raw_ver" "$gradle_name:JavaLanguageVersion.of" "$preview"; then
         return 0
     fi
 
     # 2. jvmToolchain(...)
     raw_ver=$(printf '%s\n' "$clean_content" | sed -n 's/.*jvmToolchain([[:space:]]*["'\'']\{0,1\}\([0-9.][0-9.]*\)["'\'']\{0,1\}[[:space:]]*).*/\1/p' | head -n 1)
-    if emit_if_valid "$raw_ver" "$gradle_name:jvmToolchain"; then
+    if emit_if_valid "$raw_ver" "$gradle_name:jvmToolchain" "$preview"; then
         return 0
     fi
 
     # 3. options.release (= N or .set(N))
     raw_ver=$(printf '%s\n' "$clean_content" | sed -n 's/.*options\.release[[:space:]]*\(\.set(\|=\)[[:space:]]*\([0-9][0-9]*\).*/\2/p' | head -n 1)
-    if emit_if_valid "$raw_ver" "$gradle_name:options.release"; then
+    if emit_if_valid "$raw_ver" "$gradle_name:options.release" "$preview"; then
         return 0
     fi
 
@@ -521,7 +620,7 @@ detect_gradle_file() {
         rhs=$(printf '%s\n' "$clean_content" | sed -n "s/.*${prop}[[:space:]]*=[[:space:]]*//p" | head -n 1)
         if [ -n "$rhs" ]; then
             major=$(normalize_gradle_value "$rhs")
-            if emit_if_valid "$major" "$gradle_name:$prop"; then
+            if emit_if_valid "$major" "$gradle_name:$prop" "$preview"; then
                 return 0
             fi
         fi
@@ -545,7 +644,7 @@ detect_gradle_file() {
                             matched_key=$under_key
                         fi
                     fi
-                    if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$matched_key"; then
+                    if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$matched_key" "$preview"; then
                         return 0
                     fi
                 fi
@@ -558,6 +657,7 @@ detect_gradle_file() {
 
 detect_gradle_catalog_fallback() {
     from_dir=$1
+    preview_flag=${2:-false}
     toml_file=$(find_libs_versions_toml "$from_dir" || true)
     if [ -z "$toml_file" ]; then
         return 1
@@ -565,7 +665,7 @@ detect_gradle_catalog_fallback() {
     for key in java jdk jvmToolchain jvm-toolchain jvm_toolchain javaVersion java-version java_version jdkVersion jdk-version jdk_version; do
         raw_ver=$(lookup_toml_version "$toml_file" "$key")
         if [ -n "$raw_ver" ]; then
-            if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$key"; then
+            if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$key" "$preview_flag"; then
                 return 0
             fi
         fi
@@ -730,11 +830,21 @@ detect_gradle_module() {
         return 0
     fi
 
+    mod_clean=$(strip_gradle_comments "$gradle_file")
+    case "$mod_clean" in
+        *--enable-preview*)
+            mod_preview=true
+            ;;
+        *)
+            mod_preview=false
+            ;;
+    esac
+
     if detect_gradle_conventions "$mod_dir" "$gradle_file"; then
         return 0
     fi
 
-    if detect_gradle_catalog_fallback "$mod_dir"; then
+    if detect_gradle_catalog_fallback "$mod_dir" "$mod_preview"; then
         return 0
     fi
 

@@ -515,7 +515,7 @@ EOF
         "detector: polyglot monorepo walks up from Orders.java to Java 21 module" \
         "$mono/services/orders/src/main/java/com/acme/Orders.java" \
         "21" \
-        "11" \
+        "21" \
         "build.gradle.kts:JavaLanguageVersion.of" \
         "$orders_dir"
 }
@@ -529,7 +529,7 @@ test_crlf_maven_and_gradle() {
         "detector: CRLF pom.xml strips CR cleanly" \
         "$dir_m/pom.xml" \
         "17" \
-        "11" \
+        "17" \
         "pom.xml:maven.compiler.release" \
         "$resolved_m"
 
@@ -541,7 +541,7 @@ test_crlf_maven_and_gradle() {
         "detector: CRLF build.gradle strips CR cleanly" \
         "$dir_g" \
         "17" \
-        "11" \
+        "17" \
         "build.gradle:sourceCompatibility" \
         "$resolved_g"
 }
@@ -561,7 +561,7 @@ EOF
         "detector: Maven child inherits parent POM via default ../pom.xml (CRLF)" \
         "$root/child/src/main/java/com/acme/App.java" \
         "17" \
-        "11" \
+        "17" \
         "../pom.xml:maven.compiler.release" \
         "$child_dir"
 }
@@ -629,7 +629,7 @@ EOF
         "detector: Maven parent POM custom relativePath resolves \${jdk.version}" \
         "$root/services/svc-a" \
         "21" \
-        "11" \
+        "21" \
         "../../parent-pom/pom.xml:maven-compiler-plugin.release" \
         "$dir_a"
 
@@ -645,7 +645,7 @@ EOF
         "detector: Maven local property reference \${java.version} resolves" \
         "$root/services/svc-c" \
         "17" \
-        "11" \
+        "17" \
         "pom.xml:maven.compiler.release" \
         "$dir_c"
 }
@@ -712,7 +712,7 @@ EOF
         "detector: Gradle Kotlin resolves libs.versions.java from ancestor libs.versions.toml (CRLF)" \
         "$root/services/orders" \
         "21" \
-        "11" \
+        "21" \
         "gradle/libs.versions.toml:versions.java" \
         "$orders_dir"
 
@@ -720,7 +720,7 @@ EOF
         "detector: Gradle Groovy resolves libs.versions.jdk from ancestor libs.versions.toml (CRLF)" \
         "$root/services/billing" \
         "17" \
-        "11" \
+        "17" \
         "gradle/libs.versions.toml:versions.jdk" \
         "$billing_dir"
 }
@@ -745,7 +745,7 @@ EOF
         "detector: Gradle module without explicit version falls back to libs.versions.toml [versions]" \
         "$root/services/api" \
         "17" \
-        "11" \
+        "17" \
         "gradle/libs.versions.toml:versions.jvmToolchain" \
         "$api_dir"
 }
@@ -769,7 +769,7 @@ EOF
         "detector: Gradle resolves buildSrc convention plugin (CRLF)" \
         "$root/services/orders" \
         "17" \
-        "11" \
+        "17" \
         "buildSrc/src/main/kotlin/acme.java-conventions.gradle.kts:JavaLanguageVersion.of" \
         "$orders_dir"
 }
@@ -817,7 +817,7 @@ EOF
         "detector: Gradle build-logic matches applied java-21 convention plugin" \
         "$root/services/modern" \
         "21" \
-        "11" \
+        "21" \
         "build-logic/convention/src/main/kotlin/java-21.gradle.kts:JavaLanguageVersion.of" \
         "$modern_dir"
 }
@@ -843,7 +843,7 @@ EOF
         "detector: Gradle subproject falls back to root build.gradle subprojects config" \
         "$root/lib" \
         "17" \
-        "11" \
+        "17" \
         "build.gradle:sourceCompatibility" \
         "$lib_dir"
 }
@@ -863,7 +863,7 @@ test_toolchain_pin_precedence() {
         "detector: toolchain precedence prefers .sdkmanrc over .tool-versions/mise.toml/.java-version (CRLF)" \
         "$dir" \
         "21" \
-        "11" \
+        "21" \
         ".sdkmanrc" \
         "$resolved_dir"
 
@@ -872,7 +872,7 @@ test_toolchain_pin_precedence() {
         "detector: toolchain precedence falls back to .tool-versions (CRLF)" \
         "$dir" \
         "17" \
-        "11" \
+        "17" \
         ".tool-versions" \
         "$resolved_dir"
 
@@ -925,7 +925,7 @@ EOF
         "detector: unconfigured Maven module falls back to repo .sdkmanrc keeping module_path" \
         "$root/services/unconfigured/src/main/java/App.java" \
         "21" \
-        "11" \
+        "21" \
         ".sdkmanrc" \
         "$unconf_dir"
 
@@ -976,7 +976,7 @@ EOF
         "detector: falls back to JAVA_HOME java -version when no build or toolchain pin exists" \
         "$root/empty" \
         "17" \
-        "11" \
+        "17" \
         "JAVA_HOME:java -version" \
         "$empty_dir"
 
@@ -1041,6 +1041,12 @@ test_gradle_ancestor_subprojects_fallback
 test_toolchain_pin_precedence
 test_toolchain_pin_module_fallback_and_build_override
 test_java_version_fallback_and_precedence
+
+if [ -x "$REPO_ROOT/tests/test-tiers-preview.sh" ]; then
+    if ! "$REPO_ROOT/tests/test-tiers-preview.sh"; then
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+fi
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 if [ "$FAIL_COUNT" -ne 0 ]; then
