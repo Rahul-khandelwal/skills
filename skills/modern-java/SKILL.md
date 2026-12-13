@@ -9,7 +9,7 @@ Write idiomatic Java tailored to the project's configured JDK version rather tha
 
 ## 1. Detect the Target JDK
 
-Run the zero-dependency detector script against the target module directory or file before writing or reviewing Java code:
+Run the zero-dependency POSIX shell detector against the target `.java` file or module directory before writing or reviewing Java code (works on Linux, macOS, containers, WSL, and Windows Git Bash):
 
 ```sh
 sh skills/modern-java/scripts/detect-jdk.sh <target-path>
@@ -17,12 +17,26 @@ sh skills/modern-java/scripts/detect-jdk.sh <target-path>
 
 See [scripts/detect-jdk.sh](scripts/detect-jdk.sh).
 
-The detector prints `key=value` output:
+The detector walks upward from `<target-path>` to the nearest enclosing build module and prints `key=value` output:
 - `major_version`: Configured Java major version (for example, `8`, `11`, `17`, `21`, `25`, or an intermediate/newer release like `23` or `26`).
 - `tier`: Resolved LTS reference tier (`8`, `11`, `17`, `21`, or `25`).
 - `preview`: Whether `--enable-preview` is explicitly enabled in the active module (`true` or `false`).
-- `source`: Build descriptor and property or DSL setting used for detection.
-- `module_path`: Resolved path to the module directory.
+- `source`: Build descriptor, toolchain pin file, or runtime used for detection.
+- `module_path`: Resolved path to the enclosing module directory.
+
+Precedence order (build configuration always overrides `JAVA_HOME` and `java -version`):
+1. Nearest enclosing `pom.xml` (including `<parent>` POM inheritance and `${...}` properties) or `build.gradle` / `build.gradle.kts` (including `gradle/libs.versions.toml` and `buildSrc` / `build-logic` conventions).
+2. Toolchain pin files in precedence order: `.sdkmanrc`, `.tool-versions`, `mise.toml`, `.java-version`.
+3. Active runtime `java -version` (`JAVA_HOME`, then `PATH`).
+
+### Native Windows Fallback (PowerShell / CMD)
+
+When POSIX `sh` is unavailable (native Windows PowerShell or CMD without Git Bash or WSL), inspect files manually in the same precedence order from the target file upward:
+
+1. **Maven (`pom.xml`)**: Walk upward to the nearest `pom.xml` (and follow `<parent><relativePath>` or `../pom.xml`). Check `<maven.compiler.release>`, `<maven-compiler-plugin>` `<release>`/`<source>`/`<target>`, `<maven.compiler.source>`, `<maven.compiler.target>`, and `<java.version>`, resolving any `${...}` property values, and check whether `--enable-preview` is configured in compiler arguments.
+2. **Gradle (`build.gradle` / `build.gradle.kts`)**: Walk upward to the nearest build script. Check `JavaLanguageVersion.of(...)`, `jvmToolchain(...)`, `options.release`, `sourceCompatibility`, and `targetCompatibility`, plus `gradle/libs.versions.toml` (`[versions]`) and `buildSrc` / `build-logic` convention plugins if not specified inline, and check compiler/JVM arguments for `--enable-preview`.
+3. **Toolchain pin files**: If the build file omits a Java version, check `.sdkmanrc`, then `.tool-versions`, then `mise.toml`, then `.java-version`.
+4. **Runtime fallback**: Only if none of the above specifies a version, run `java -version`.
 
 ## 2. Load Cumulative Reference Guidance
 
@@ -42,7 +56,15 @@ Follow these rules based on the detected `tier`, `major_version`, and `preview` 
 
 ## 3. Verify with Wrapper-First Builds
 
-After making edits, compile and run the test suite from the resolved `module_path` using the project's wrapper when present, or the system build tool when absent:
+After making edits, compile and run tests using the project's platform-appropriate wrapper when present, falling back to `mvn` or `gradle` directly when wrappers are absent:
 
-- **Maven**: Run `./mvnw test` if `mvnw` exists in the project; otherwise run `mvn test`.
-- **Gradle**: Run `./gradlew test` if `gradlew` exists in the project; otherwise run `gradle test`.
+- **Unix / macOS / WSL / Git Bash**:
+  - Maven: `./mvnw` if `mvnw` exists; otherwise `mvn`.
+  - Gradle: `./gradlew` if `gradlew` exists; otherwise `gradle`.
+- **Native Windows (PowerShell / CMD)**:
+  - Maven: `mvnw.cmd` (or `.\mvnw.cmd` in PowerShell) if `mvnw.cmd` exists; otherwise `mvn`.
+  - Gradle: `gradlew.bat` (or `.\gradlew.bat` in PowerShell) if `gradlew.bat` exists; otherwise `gradle`.
+
+Match verification scope to the repository topology:
+- **Standalone microservices**: Run the full service test suite from `module_path` (for example, `./mvnw test` / `mvnw.cmd test` or `./gradlew test` / `gradlew.bat test`).
+- **Multi-module / polyglot monorepos**: Run targeted builds and tests for the active module from the wrapper root rather than rebuilding the entire monorepo (for example, `./mvnw -pl <module-relative-path> -am test` or `./gradlew :<module-gradle-path>:test`, using `mvnw.cmd` / `gradlew.bat` on Windows).
