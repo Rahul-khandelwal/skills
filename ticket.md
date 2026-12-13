@@ -10,13 +10,13 @@ Source specification: [SPEC.md](./SPEC.md)
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] Skill entrypoint conforms to the open Agent Skills specification (valid YAML frontmatter `name` and `description` plus relative links to reference and script modules).
-- [ ] Zero-dependency POSIX shell JDK detector resolves Java 11 from standalone Maven (`pom.xml` release/source/target/java.version properties and compiler plugin config) and Gradle (Groovy and Kotlin DSL toolchain/compatibility declarations) builds and reports detected major version, resolved tier, and detection source via CLI output.
-- [ ] Java 11 reference module documents idiomatic Java 11 syntax and standard library replacements cleanly without duplicating general coding advice.
-- [ ] Black-box test runner executes successfully, verifying valid frontmatter, resolving all relative links from the entrypoint, and asserting detector CLI outputs on standalone Maven and Gradle Java 11 fixtures.
+- [x] Skill entrypoint conforms to the open Agent Skills specification (valid YAML frontmatter `name` and `description` plus relative links to reference and script modules).
+- [x] Zero-dependency POSIX shell JDK detector resolves Java 11 from standalone Maven (`pom.xml` release/source/target/java.version properties and compiler plugin config) and Gradle (Groovy and Kotlin DSL toolchain/compatibility declarations) builds and reports detected major version, resolved tier, and detection source via CLI output.
+- [x] Java 11 reference module documents idiomatic Java 11 syntax and standard library replacements cleanly without duplicating general coding advice.
+- [x] Black-box test runner executes successfully, verifying valid frontmatter, resolving all relative links from the entrypoint, and asserting detector CLI outputs on standalone Maven and Gradle Java 11 fixtures.
 
 ---
 
@@ -26,13 +26,13 @@ Source specification: [SPEC.md](./SPEC.md)
 
 **Blocked by:** 01 (Java 11 standalone microservice tracer bullet)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] Detector walks upward from a target file or module directory to resolve the nearest enclosing Maven or Gradle module before falling back to repository toolchain files and `java -version`, ensuring build configuration always overrides `JAVA_HOME`/`java -version`.
-- [ ] Detector resolves parent POM inheritance, Gradle version catalogs, and `buildSrc`/`build-logic` convention plugins, and strips `\r` cleanly from CRLF (`\r\n`) files.
-- [ ] Skill entrypoint documents native Windows PowerShell/CMD manual build-file inspection fallback, platform-appropriate wrapper execution (`./mvnw`, `./gradlew`, `mvnw.cmd`, `gradlew.bat`) with `mvn`/`gradle` fallback when absent, and module-scoped execution in monorepos vs. full-suite execution in standalone microservices.
-- [ ] Black-box test suite verifies polyglot multi-version monorepos, parent POM inheritance, Gradle catalog/convention builds, fallback precedence chains, and CRLF fixtures.
+- [x] Detector walks upward from a target file or module directory to resolve the nearest enclosing Maven or Gradle module before falling back to repository toolchain files and `java -version`, ensuring build configuration always overrides `JAVA_HOME`/`java -version`.
+- [x] Detector resolves parent POM inheritance, Gradle version catalogs, and `buildSrc`/`build-logic` convention plugins, and strips `\r` cleanly from CRLF (`\r\n`) files.
+- [x] Skill entrypoint documents native Windows PowerShell/CMD manual build-file inspection fallback, platform-appropriate wrapper execution (`./mvnw`, `./gradlew`, `mvnw.cmd`, `gradlew.bat`) with `mvn`/`gradle` fallback when absent, and module-scoped execution in monorepos vs. full-suite execution in standalone microservices.
+- [x] Black-box test suite verifies polyglot multi-version monorepos, parent POM inheritance, Gradle catalog/convention builds, fallback precedence chains, and CRLF fixtures.
 
 ---
 
@@ -42,13 +42,13 @@ Source specification: [SPEC.md](./SPEC.md)
 
 **Blocked by:** 01 (Java 11 standalone microservice tracer bullet)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] Cumulative reference modules exist for Java 17, Java 21, and Java 25, each covering only the delta introduced up to that LTS tier without repeating earlier LTS guidance.
-- [ ] Skill entrypoint instructs the agent to load references cumulatively from Java 11 up to the detected LTS tier, stop at the Java 8 safety floor without emitting Java 11+ features when Java 8 is detected, and map intermediate non-LTS or post-25 releases downward to the highest covered LTS tier up to Java 25.
-- [ ] Detector explicitly detects `--enable-preview` in Maven and Gradle compiler configurations and exposes preview status; skill entrypoint forbids emitting preview or incubator features unless preview mode is explicitly enabled.
-- [ ] Black-box fixture suite and package validation checks verify Java 8, 11, 17, 21, 25, non-LTS, and `--enable-preview` (enabled vs. omitted) scenarios plus all relative reference links.
+- [x] Cumulative reference modules exist for Java 17, Java 21, and Java 25, each covering only the delta introduced up to that LTS tier without repeating earlier LTS guidance.
+- [x] Skill entrypoint instructs the agent to load references cumulatively from Java 11 up to the detected LTS tier, stop at the Java 8 safety floor without emitting Java 11+ features when Java 8 is detected, and map intermediate non-LTS or post-25 releases downward to the highest covered LTS tier up to Java 25.
+- [x] Detector explicitly detects `--enable-preview` in Maven and Gradle compiler configurations and exposes preview status; skill entrypoint forbids emitting preview or incubator features unless preview mode is explicitly enabled.
+- [x] Black-box fixture suite and package validation checks verify Java 8, 11, 17, 21, 25, non-LTS, and `--enable-preview` (enabled vs. omitted) scenarios plus all relative reference links.
 
 ---
 
@@ -58,10 +58,10 @@ Source specification: [SPEC.md](./SPEC.md)
 
 **Blocked by:** 02 (Multi-module, polyglot monorepo, and Windows-fallback detection & build verification), 03 (Cumulative LTS progression (Java 17, 21, 25), Java 8 floor, non-LTS mapping, and preview gating)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] Skill entrypoint includes a concise cross-version legacy-to-modern idiom index spanning Java 11, 17, 21, and 25 for fast lookup before loading reference modules.
-- [ ] Modernization policy explicitly guards framework, serialization, and ABI contracts (JPA entities, Jackson DTOs, gRPC/Protobuf types, JNI/FFI) and prohibits unrequested rewrites of untouched legacy files.
-- [ ] Verification workflow explicitly covers respecting and running Spotless, SpotBugs, Checkstyle, ErrorProne, PMD, and ArchUnit checks alongside wrapper-first or CLI fallback compilation and tests.
-- [ ] Full package validation and black-box detector fixture suite pass end-to-end with zero errors.
+- [x] Skill entrypoint includes a concise cross-version legacy-to-modern idiom index spanning Java 11, 17, 21, and 25 for fast lookup before loading reference modules.
+- [x] Modernization policy explicitly guards framework, serialization, and ABI contracts (JPA entities, Jackson DTOs, gRPC/Protobuf types, JNI/FFI) and prohibits unrequested rewrites of untouched legacy files.
+- [x] Verification workflow explicitly covers respecting and running Spotless, SpotBugs, Checkstyle, ErrorProne, PMD, and ArchUnit checks alongside wrapper-first or CLI fallback compilation and tests.
+- [x] Full package validation and black-box detector fixture suite pass end-to-end with zero errors.
