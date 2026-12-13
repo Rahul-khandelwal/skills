@@ -54,7 +54,30 @@ Follow these rules based on the detected `tier`, `major_version`, and `preview` 
   - Never emit incubator features (such as `jdk.incubator.vector`) unless the incubator module flag is explicitly configured.
   - Never emit withdrawn features such as String Templates (`STR."..."`).
 
-## 3. Verify with Wrapper-First Builds
+### Cross-Version Legacy-to-Modern Quick-Reference Index
+
+Use this index for fast lookup before/alongside loading the cumulative `references/java-*.md` files (apply only up to the detected `tier` and `major_version`):
+
+| Legacy Pattern | Modern Replacement | Min LTS Tier |
+| :--- | :--- | :--- |
+| `Collections.unmodifiableList(Arrays.asList(...))`, `HttpURLConnection`, `str.trim().isEmpty()`, `Files.readAllBytes` | `List.of` / `Set.of` / `Map.of`, `HttpClient`, `str.isBlank()`, `Files.readString`, `var` | `11` |
+| Verbose POJOs, `stream.collect(toUnmodifiableList())`, `(String) obj` after `instanceof`, multi-line string concat | `record`, `sealed` types, `stream.toList()`, `instanceof String s`, text blocks, `switch` expressions | `17` |
+| `list.get(list.size() - 1)`, heavy platform thread pools, `switch` with `instanceof` chains | `list.getFirst()` / `getLast()` / `reversed()`, `Thread.ofVirtual()` / `newVirtualThreadPerTaskExecutor()`, `switch` & record patterns | `21` |
+| `ThreadLocal` context propagation, custom stateful stream windows, unused catch/lambda params, `Unsafe`/JNI boilerplate | `ScopedValue`, `Stream.gather(Gatherers.*)`, `_` unnamed patterns/vars, `import module`, FFM (`java.lang.foreign`) | `25` |
+
+## 3. Modernization Boundaries & Contract Preservation
+
+Apply the target JDK's newest finalized idioms conservatively so changes stay safe and reviewable:
+
+- **New and Touched Code Only**: Apply modern JDK idioms to newly created files and modified lines only. Leave unrelated, untouched legacy files and methods intact unless the user explicitly asks for a broader refactor.
+- **Preserve Framework, Serialization, & ABI Contracts**:
+  - **JPA / Hibernate entities**: Keep entity classes and persistent methods non-`final` with required no-arg constructors so runtime proxies work; never convert JPA entities into `record`s.
+  - **Jackson DTOs & serialization**: Preserve existing constructor, accessor, and polymorphic annotations (`@JsonTypeInfo`, Java/JSON field names, custom serializers) unless explicitly refactoring the DTO contract.
+  - **gRPC / Protobuf & wire schemas**: Treat generated stubs and `.proto`-backed wire contracts as immutable boundaries; do not alter wire-compatible signatures or wrapper expectations.
+  - **JNI / FFI & public module APIs (ABI)**: Preserve native method signatures, `MemorySegment`/FFI layouts, and exported module/public method signatures to avoid binary or cross-language breaks.
+- **Framework Neutrality**: Respect the project's existing application stack—Spring Boot, Quarkus, Micronaut, Jakarta EE, or plain JDK—without prescribing or migrating to a different framework.
+
+## 4. Verify with Wrapper-First Builds & CI Quality Gates
 
 After making edits, compile and run tests using the project's platform-appropriate wrapper when present, falling back to `mvn` or `gradle` directly when wrappers are absent:
 
@@ -68,3 +91,11 @@ After making edits, compile and run tests using the project's platform-appropria
 Match verification scope to the repository topology:
 - **Standalone microservices**: Run the full service test suite from `module_path` (for example, `./mvnw test` / `mvnw.cmd test` or `./gradlew test` / `gradlew.bat test`).
 - **Multi-module / polyglot monorepos**: Run targeted builds and tests for the active module from the wrapper root rather than rebuilding the entire monorepo (for example, `./mvnw -pl <module-relative-path> -am test` or `./gradlew :<module-gradle-path>:test`, using `mvnw.cmd` / `gradlew.bat` on Windows).
+
+### Respect & Run Configured CI Quality Gates
+
+Inspect the module and root build configuration for static analysis, formatting, and architecture rules—never bypass, disable, or suppress them (`-DskipTests`, `-x check`, `@SuppressWarnings` workarounds) to force a green build:
+
+- **Tools to check for and satisfy**: **Spotless**, **SpotBugs**, **Checkstyle**, **ErrorProne**, **PMD**, and **ArchUnit** (which typically executes during unit/architecture tests).
+- **Gradle**: Run the configured verification tasks for the target module or standalone service—such as `check` (which aggregates `test`, `checkstyleMain`, `spotbugsMain`, `pmdMain`, and `spotlessCheck` when configured) or explicit plugin tasks like `./gradlew :<module>:spotlessCheck :<module>:check`.
+- **Maven**: Run `verify` (for example, `./mvnw verify` or `./mvnw -pl <module-relative-path> -am verify`) or the configured plugin goals (`spotless:check`, `checkstyle:check`, `spotbugs:check`, `pmd:check`), noting that ErrorProne runs automatically during compilation when configured on `maven-compiler-plugin` or `net.ltgt.errorprone`.

@@ -164,6 +164,54 @@ test_skill_windows_and_monorepo_docs() {
     pass "$test_name"
 }
 
+test_skill_cross_version_idiom_index() {
+    test_name="skill package: SKILL.md includes cross-version legacy-to-modern idiom index (Java 11, 17, 21, 25)"
+    for needle in "11" "17" "21" "25" "List.of" "HttpClient" "record" "toList()" "getLast()" "Thread.ofVirtual()" "Gatherers" "ScopedValue"; do
+        if ! grep -Fq -- "$needle" "$SKILL_FILE"; then
+            fail "$test_name (missing '$needle' in SKILL.md)"
+            return
+        fi
+    done
+    pass "$test_name"
+}
+
+test_skill_modernization_boundaries_and_contracts() {
+    test_name="skill package: SKILL.md documents modernization boundaries, contracts, and framework neutrality"
+    for needle in "JPA" "Hibernate" "Jackson" "gRPC" "Protobuf" "JNI" "FFI" "ABI" "Spring Boot" "Quarkus" "Micronaut" "Jakarta EE" "untouched"; do
+        if ! grep -qiF -- "$needle" "$SKILL_FILE"; then
+            fail "$test_name (missing '$needle' in SKILL.md)"
+            return
+        fi
+    done
+    pass "$test_name"
+}
+
+test_skill_ci_quality_gates() {
+    test_name="skill package: SKILL.md documents all 6 CI quality gates and verification tasks"
+    for needle in "Spotless" "SpotBugs" "Checkstyle" "ErrorProne" "PMD" "ArchUnit" "spotlessCheck" "checkstyleMain" "spotbugsMain" "pmdMain" "verify"; do
+        if ! grep -Fq -- "$needle" "$SKILL_FILE"; then
+            fail "$test_name (missing '$needle' in SKILL.md)"
+            return
+        fi
+    done
+    pass "$test_name"
+}
+
+test_skill_package_scripts_and_sh_syntax() {
+    test_name="skill package: all shell scripts are executable and pass POSIX sh -n syntax check"
+    for script in "$DETECTOR" "$REPO_ROOT/tests/run-tests.sh" "$REPO_ROOT/tests/test-tiers-preview.sh"; do
+        if [ ! -x "$script" ]; then
+            fail "$test_name (not executable: $script)"
+            return
+        fi
+        if ! sh -n "$script" 2>/dev/null; then
+            fail "$test_name (sh -n failed: $script)"
+            return
+        fi
+    done
+    pass "$test_name"
+}
+
 # Slice 2: Standalone Maven maven.compiler.release
 test_maven_release_11() {
     dir="$TMP_ROOT/maven-release-11"
@@ -1015,6 +1063,10 @@ EOF
 
 test_skill_package_structure
 test_skill_windows_and_monorepo_docs
+test_skill_cross_version_idiom_index
+test_skill_modernization_boundaries_and_contracts
+test_skill_ci_quality_gates
+test_skill_package_scripts_and_sh_syntax
 test_maven_release_11
 test_maven_java_version_11
 test_maven_source_target_11
