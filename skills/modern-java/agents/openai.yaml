@@ -1,0 +1,7 @@
+interface:
+  display_name: "Modern Java"
+  short_description: "Detect target JDK version and write idiomatic modern Java"
+  default_prompt: "Use $modern-java to detect this project's target JDK version and preview status, apply idiomatic Java practices for that release, and verify the build."
+
+policy:
+  allow_implicit_invocation: true
