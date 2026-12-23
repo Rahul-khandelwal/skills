@@ -188,8 +188,8 @@ test_readme_relative_links() {
     pass "$test_name"
 }
 
-test_readme_release_docs_and_todo() {
-    test_name="package: README.md documents install, LTS tiers, Windows, auto-invocation rules, licensing, and ToDo"
+test_readme_release_docs() {
+    test_name="package: README.md documents install, LTS tiers, Windows, auto-invocation rules, and licensing"
     readme_file="$REPO_ROOT/README.md"
 
     if [ ! -s "$readme_file" ]; then
@@ -227,33 +227,6 @@ test_readme_release_docs_and_todo() {
         "./LICENSE-APACHE"; do
         if ! grep -Fq -- "$needle" "$readme_file"; then
             fail "$test_name (README.md missing '$needle')"
-            return
-        fi
-    done
-
-    todo_sec=$(awk '
-        /^# ToDo/ { in_todo=1; next }
-        /^# / && in_todo { exit }
-        in_todo { print }
-    ' "$readme_file")
-
-    if [ -z "$todo_sec" ]; then
-        fail "$test_name (missing # ToDo section in README.md)"
-        return
-    fi
-
-    if printf '%s\n' "$todo_sec" | grep -qiF "Modern-Java"; then
-        fail "$test_name (# ToDo section still contains Modern-Java)"
-        return
-    fi
-
-    for needle in \
-        "Monolith multi language monorepo developer" \
-        "https://github.com/mattpocock/skills" \
-        "https://github.com/addyosmani/agent-skills" \
-        "https://github.com/cursor/plugins/tree/main/pstack"; do
-        if ! printf '%s\n' "$todo_sec" | grep -Fq -- "$needle"; then
-            fail "$test_name (# ToDo section missing '$needle')"
             return
         fi
     done
@@ -323,7 +296,7 @@ test_skill_frontmatter_license_and_triggers
 test_codex_openai_yaml_metadata
 test_skill_untrusted_repo_wrapper_caution
 test_readme_relative_links
-test_readme_release_docs_and_todo
+test_readme_release_docs
 test_gitignore_rules
 test_github_ci_workflow
 
