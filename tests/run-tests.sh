@@ -142,13 +142,13 @@ test_skill_ci_quality_gates() {
 
 test_skill_package_scripts_and_sh_syntax() {
     test_name="skill package: all shell scripts are executable and pass POSIX sh -n syntax check"
-    for script in "$DETECTOR" "$REPO_ROOT/tests/run-tests.sh" "$REPO_ROOT/tests/test-tiers-preview.sh" "$REPO_ROOT/tests/test-package-release.sh"; do
+    for script in "$DETECTOR" "$REPO_ROOT/tests/run-tests.sh" "$REPO_ROOT/tests/test-tiers-preview.sh" "$REPO_ROOT/tests/test-security.sh" "$REPO_ROOT/tests/test-package-release.sh"; do
         if [ ! -x "$script" ]; then
             fail "$test_name (not executable: $script)"
             return
         fi
     done
-    for script in "$DETECTOR" "$REPO_ROOT/tests/lib.sh" "$REPO_ROOT/tests/run-tests.sh" "$REPO_ROOT/tests/test-tiers-preview.sh" "$REPO_ROOT/tests/test-package-release.sh"; do
+    for script in "$DETECTOR" "$REPO_ROOT/tests/lib.sh" "$REPO_ROOT/tests/run-tests.sh" "$REPO_ROOT/tests/test-tiers-preview.sh" "$REPO_ROOT/tests/test-security.sh" "$REPO_ROOT/tests/test-package-release.sh"; do
         if ! sh -n "$script" 2>/dev/null; then
             fail "$test_name (sh -n failed: $script)"
             return
@@ -1131,6 +1131,12 @@ test_java_version_fallback_and_precedence
 
 if [ -x "$REPO_ROOT/tests/test-tiers-preview.sh" ]; then
     if ! "$REPO_ROOT/tests/test-tiers-preview.sh"; then
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+fi
+
+if [ -x "$REPO_ROOT/tests/test-security.sh" ]; then
+    if ! "$REPO_ROOT/tests/test-security.sh"; then
         FAIL_COUNT=$((FAIL_COUNT + 1))
     fi
 fi
