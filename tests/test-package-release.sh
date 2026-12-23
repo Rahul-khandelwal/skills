@@ -117,10 +117,164 @@ test_skill_untrusted_repo_wrapper_caution() {
     pass "$test_name"
 }
 
+test_readme_relative_links() {
+    test_name="package: README.md exists and all relative Markdown links resolve"
+    readme_file="$REPO_ROOT/README.md"
+
+    if [ ! -s "$readme_file" ]; then
+        fail "$test_name (missing or empty README.md)"
+        return
+    fi
+
+    links=$(extract_markdown_links "$readme_file")
+    if [ -z "$links" ]; then
+        fail "$test_name (expected Markdown links in README.md)"
+        return
+    fi
+
+    if ! broken=$(check_relative_links_in_file "$readme_file"); then
+        fail "$test_name (broken relative link: $broken)"
+        return
+    fi
+
+    pass "$test_name"
+}
+
+test_readme_release_docs_and_todo() {
+    test_name="package: README.md documents install, LTS tiers, Windows, auto-invocation rules, licensing, and ToDo"
+    readme_file="$REPO_ROOT/README.md"
+
+    if [ ! -s "$readme_file" ]; then
+        fail "$test_name (missing or empty README.md)"
+        return
+    fi
+
+    for needle in \
+        "npx skills add Rahul-khandelwal/skills --skill modern-java" \
+        ".agents/skills/" \
+        "~/.gemini/config/skills/" \
+        ".claude/skills/" \
+        ".codex/skills/" \
+        "11" \
+        "17" \
+        "21" \
+        "25" \
+        "Java 8" \
+        "--enable-preview" \
+        "detect-jdk.sh" \
+        "Git Bash" \
+        "WSL" \
+        "mvnw.cmd" \
+        "gradlew.bat" \
+        "PowerShell" \
+        "CMD" \
+        "allow_implicit_invocation: true" \
+        "AGENTS.md" \
+        "GEMINI.md" \
+        "CLAUDE.md" \
+        ".cursor/rules/" \
+        "**/*.java" \
+        "MIT OR Apache-2.0" \
+        "./LICENSE-MIT" \
+        "./LICENSE-APACHE"; do
+        if ! grep -Fq -- "$needle" "$readme_file"; then
+            fail "$test_name (README.md missing '$needle')"
+            return
+        fi
+    done
+
+    todo_sec=$(awk '
+        /^# ToDo/ { in_todo=1; next }
+        /^# / && in_todo { exit }
+        in_todo { print }
+    ' "$readme_file")
+
+    if [ -z "$todo_sec" ]; then
+        fail "$test_name (missing # ToDo section in README.md)"
+        return
+    fi
+
+    if printf '%s\n' "$todo_sec" | grep -qiF "Modern-Java"; then
+        fail "$test_name (# ToDo section still contains Modern-Java)"
+        return
+    fi
+
+    for needle in \
+        "Monolith multi language monorepo developer" \
+        "https://github.com/mattpocock/skills" \
+        "https://github.com/addyosmani/agent-skills" \
+        "https://github.com/cursor/plugins/tree/main/pstack"; do
+        if ! printf '%s\n' "$todo_sec" | grep -Fq -- "$needle"; then
+            fail "$test_name (# ToDo section missing '$needle')"
+            return
+        fi
+    done
+
+    pass "$test_name"
+}
+
+test_gitignore_rules() {
+    test_name="package: .gitignore excludes IDE, OS, scratch, log, and tmp files"
+    gitignore_file="$REPO_ROOT/.gitignore"
+
+    if [ ! -s "$gitignore_file" ]; then
+        fail "$test_name (missing or empty .gitignore)"
+        return
+    fi
+
+    for pattern in ".idea/" "*.iml" ".DS_Store" "Thumbs.db" ".scratch/" "*.log" "tmp/"; do
+        if ! grep -Fqx -- "$pattern" "$gitignore_file"; then
+            fail "$test_name (.gitignore missing line '$pattern')"
+            return
+        fi
+    done
+
+    if command -v git >/dev/null 2>&1; then
+        for sample in ".idea/workspace.xml" "module.iml" ".DS_Store" "Thumbs.db" ".scratch/notes.md" "build.log" "tmp/cache.txt"; do
+            if ! git -C "$REPO_ROOT" check-ignore -q --no-index -- "$sample"; then
+                fail "$test_name (git check-ignore did not ignore '$sample')"
+                return
+            fi
+        done
+    fi
+
+    pass "$test_name"
+}
+
+test_github_ci_workflow() {
+    test_name="package: .github/workflows/ci.yml runs ./tests/run-tests.sh on Linux and macOS for main"
+    ci_file="$REPO_ROOT/.github/workflows/ci.yml"
+
+    if [ ! -s "$ci_file" ]; then
+        fail "$test_name (missing or empty $ci_file)"
+        return
+    fi
+
+    for pat in \
+        '^[[:space:]]*push:[[:space:]]*$' \
+        '^[[:space:]]*pull_request:[[:space:]]*$' \
+        'branches:[[:space:]]*\[[[:space:]]*main[[:space:]]*\]' \
+        'ubuntu-latest' \
+        'macos-latest' \
+        'actions/checkout@v4' \
+        '\./tests/run-tests\.sh'; do
+        if ! grep -Eq -- "$pat" "$ci_file"; then
+            fail "$test_name (ci.yml missing pattern '$pat')"
+            return
+        fi
+    done
+
+    pass "$test_name"
+}
+
 test_root_dual_licenses
 test_skill_frontmatter_license_and_triggers
 test_codex_openai_yaml_metadata
 test_skill_untrusted_repo_wrapper_caution
+test_readme_relative_links
+test_readme_release_docs_and_todo
+test_gitignore_rules
+test_github_ci_workflow
 
 printf '\nPackage & Release Summary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 if [ "$FAIL_COUNT" -ne 0 ]; then

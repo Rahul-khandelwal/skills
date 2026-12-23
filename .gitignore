@@ -1,0 +1,12 @@
+# JetBrains / IDE metadata
+.idea/
+*.iml
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Scratch, logs, and temp files
+.scratch/
+*.log
+tmp/
