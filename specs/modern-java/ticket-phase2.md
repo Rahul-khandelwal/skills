@@ -1,6 +1,6 @@
 # Modern Java Skill (`modern-java`) — Phase 2 Tracer-Bullet Tickets
 
-Source specification: [SPEC-phase2.md](./SPEC-phase2.md)
+Source specification: [SPEC-phase2.md](SPEC-phase2.md)
 
 ---
 
@@ -48,6 +48,6 @@ Source specification: [SPEC-phase2.md](./SPEC-phase2.md)
 
 **Acceptance criteria:**
 - [x] Repository README documents installation, supported Java LTS tiers (11, 17, 21, 25), Windows behavior, dual licensing (`MIT OR Apache-2.0`), and copy-ready deterministic rule snippets (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, Cursor), and removes `Modern-Java` from ToDo without removing `Monolith multi language monorepo developer`.
-- [x] Repository ignore rules exclude local IDE metadata (such as `.idea/`), OS files (`.DS_Store`, `Thumbs.db`), and temporary scratch/log files.
+- [x] Repository ignore rules exclude local IDE metadata (such as `../../.idea`), OS files (`.DS_Store`, `Thumbs.db`), and temporary scratch/log files.
 - [x] Continuous integration workflow runs the full shell test suite on Linux and macOS on pushes and pull requests to `main`.
 - [x] End-to-end package validation (including relative links in README) and the complete black-box test suite pass with zero failures.

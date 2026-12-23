@@ -52,16 +52,16 @@ Harden and package the `modern-java` skill for public cross-agent release while 
   - Document copy-ready deterministic rule snippets for major agent instruction conventions (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, and Cursor rules) in the repository README.
 - **Release & CI Hygiene**:
   - Update the repository README into a release-ready guide covering installation, supported LTS tiers, auto-invocation setup, Windows/POSIX behavior, and dual licensing, moving `Modern-Java` out of ToDo while keeping `Monolith multi language monorepo developer` in ToDo.
-  - Add a standard ignore file excluding JetBrains `.idea/` metadata, OS files (`.DS_Store`, `Thumbs.db`), and temporary scratch/log files.
+  - Add a standard ignore file excluding JetBrains `../../.idea` metadata, OS files (`.DS_Store`, `Thumbs.db`), and temporary scratch/log files.
   - Add a continuous integration workflow executing the existing test runner across Linux (`ubuntu-latest`) and macOS (`macos-latest`) runners on pushes and pull requests to `main`.
 - **Windows Support Continuity**:
   - Retain Phase 1 Approach 2 (single CRLF-safe POSIX shell detector + Windows wrapper instructions + manual PowerShell/CMD fallback); no PowerShell detector script is introduced.
 
 ## Testing Decisions
 
-- **Primary Seam 1 — Detector CLI Security & Regression Tests**: Extend the existing black-box CLI fixture test suite—invoking the detector against adversarial synthetic repositories and environments (such as a repo-local fake `java` executable in `JAVA_HOME` or `PATH`, a `$JAVA_HOME/release` fixture without a runnable `java` binary, a Maven `<relativePath>` attempting `../../` escape above `.git`, malformed `${...}` property values, and control characters/newlines in paths/keys) and asserting only on external exit codes and stdout/stderr output.
+- **Primary Seam 1 — Detector CLI Security & Regression Tests**: Extend the existing black-box CLI fixture test suite—invoking the detector against adversarial synthetic repositories and environments (such as a repo-local fake `java` executable in `JAVA_HOME` or `PATH`, a `$JAVA_HOME/release` fixture without a runnable `java` binary, a Maven `<relativePath>` attempting `../../../..` escape above `.git`, malformed `${...}` property values, and control characters/newlines in paths/keys) and asserting only on external exit codes and stdout/stderr output.
 - **Primary Seam 2 — Skill Package & Release Contract Validation**: Extend the existing package validation seam to assert valid `SKILL.md` frontmatter (including `license` and broadened Java auto-invocation triggers), presence and non-empty structure of both root license files, valid Codex YAML metadata (`allow_implicit_invocation: true`), valid syntax of all shell scripts, and unbroken relative links across repository documentation.
-- **Prior Art**: Reuse the existing black-box shell test runner and shared helper library established in Phase 1 (`tests/`).
+- **Prior Art**: Reuse the existing black-box shell test runner and shared helper library established in Phase 1 (`../../tests`).
 
 ## Out of Scope
 

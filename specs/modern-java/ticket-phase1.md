@@ -1,6 +1,6 @@
 # Modern Java Skill (`modern-java`) — Tracer-Bullet Tickets
 
-Source specification: [SPEC.md](./SPEC.md)
+Source specification: [SPEC.md](SPEC-phase1.md)
 
 ---
 

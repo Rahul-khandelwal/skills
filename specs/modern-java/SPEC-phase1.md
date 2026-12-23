@@ -85,4 +85,4 @@ Provide a lightweight, cross-agent `modern-java` skill built around progressive 
 ## Further Notes
 
 - Java 25 is the latest LTS release supported by this specification; support for Java 29 can be added as an additional cumulative reference module and tier update once it reaches GA.
-- Per the `/to-spec` skill workflow, this specification was written directly to `SPEC.md` in the repository before implementation; if you also want specs published automatically to an issue tracker with triage labels, run `/setup-matt-pocock-skills` to configure the project's tracker vocabulary.
+- Per the `/to-spec` skill workflow, this specification was written directly to `SPEC-phase1.md` in the repository before implementation; if you also want specs published automatically to an issue tracker with triage labels, run `/setup-matt-pocock-skills` to configure the project's tracker vocabulary.
