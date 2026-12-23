@@ -37,13 +37,14 @@ Or copy `skills/modern-java/` manually into your agent's skill directory:
 
 - **Downward non-LTS mapping**: Intermediate non-LTS releases map downward to the highest covered LTS tier (`9–10 -> 8`, `12–16 -> 11`, `18–20 -> 17`, `22–24 -> 21`, `26+ -> 25`), while never emitting APIs newer than `major_version`.
 - **`--enable-preview` gating**: Preview features (such as `StructuredTaskScope` or `StableValue`) are strictly gated on `preview=true` being explicitly detected in the module's compiler/JVM configuration. Incubator modules require explicit module flags, and withdrawn features (such as String Templates) are never emitted.
+- **Runtime fallback warning**: When a build file exists but its Java version cannot be resolved, the detector falls back to the local JDK and prints a `warning=` line so the agent inspects the build instead of trusting the local runtime.
 - **Untrusted repository safety**: The detector inspects `JAVA_HOME/release` without running `java`, rejects relative or workspace-local `java` binaries, bounds Maven `<relativePath>` traversal within the repository root, allowlists `${...}` property names, sanitizes CLI output, and instructs agents never to auto-run build wrappers in untrusted repositories without explicit user approval.
 
 ## Windows Behavior
 
 `modern-java` keeps a single CRLF-safe POSIX shell detector ([skills/modern-java/scripts/detect-jdk.sh](./skills/modern-java/scripts/detect-jdk.sh)) with no separate PowerShell script to drift out of sync:
 
-- **Git Bash / WSL**: Run `sh skills/modern-java/scripts/detect-jdk.sh <target-path>` directly. Both CRLF build files and POSIX paths work out of the box.
+- **Git Bash / WSL**: Run `sh <skill-dir>/scripts/detect-jdk.sh <target-path>` directly, where `<skill-dir>` is the installed skill directory (for example, `.claude/skills/modern-java`). Both CRLF build files and POSIX paths work out of the box.
 - **Native PowerShell / CMD (without Git Bash or WSL)**: Follow the manual inspection fallback documented in [skills/modern-java/SKILL.md](./skills/modern-java/SKILL.md) (walk upward to `pom.xml` or `build.gradle`/`build.gradle.kts`, then `.sdkmanrc`, `.tool-versions`, `mise.toml`, `.java-version`, then `java -version`).
 - **Build & test verification on Windows**: Use `mvnw.cmd` (or `.\mvnw.cmd` in PowerShell) for Maven and `gradlew.bat` (or `.\gradlew.bat` in PowerShell) for Gradle when wrappers are present, or `mvn` / `gradle` otherwise (after confirming repository trust).
 
@@ -60,7 +61,7 @@ For teams that want **100% deterministic enforcement** on every Java change, cop
 
 ```markdown
 ## Java Development Rule
-Before creating, editing, refactoring, or reviewing any `.java` file, `pom.xml`, `build.gradle`, or `build.gradle.kts`, you MUST load and follow the `modern-java` skill (`skills/modern-java/SKILL.md`) and run `sh skills/modern-java/scripts/detect-jdk.sh <target-path>` for the active module.
+Before creating, editing, refactoring, or reviewing any `.java` file, `pom.xml`, `build.gradle`, or `build.gradle.kts`, you MUST load and follow the installed `modern-java` skill and run its `scripts/detect-jdk.sh <target-path>` (relative to the directory containing the skill's `SKILL.md`) for the active module.
 ```
 
 ### `GEMINI.md` (Gemini CLI / Antigravity)
@@ -87,7 +88,7 @@ alwaysApply: false
 ---
 
 Before editing or reviewing any file matched by `**/*.java` or Maven/Gradle build descriptors, follow the `modern-java` skill:
-1. Run `sh skills/modern-java/scripts/detect-jdk.sh <target-path>` (or follow the Windows fallback).
+1. Run the installed skill's `scripts/detect-jdk.sh <target-path>`, relative to the directory containing its `SKILL.md` (or follow the Windows fallback).
 2. Load only cumulative references up to the detected LTS `tier` (stop at Java 8 if `tier=8`; gate preview features on `preview=true`).
 3. Verify edits with the project wrapper and configured CI quality gates in trusted repositories.
 ```

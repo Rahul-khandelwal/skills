@@ -3,6 +3,15 @@ set -eu
 
 target=${1:-.}
 
+# A .java file that is about to be created resolves from its nearest existing directory
+case "$target" in
+    *.java)
+        while [ ! -e "$target" ]; do
+            target=$(dirname -- "$target")
+        done
+        ;;
+esac
+
 if [ -f "$target" ]; then
     start_dir=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd)
 elif [ -d "$target" ]; then
@@ -12,6 +21,9 @@ else
     exit 1
 fi
 module_dir=$start_dir
+module_preview=false
+build_file=""
+result_warning=""
 NL='
 '
 TAB=$(printf '\t')
@@ -66,72 +78,69 @@ strip_xml_comments() {
     '
 }
 
-extract_xml_tag() {
-    file=$1
-    tag=$2
-    strip_xml_comments "$file" | awk -v tag="$tag" '
-        {
-            line = $0
-            open_tag = "<" tag ">"
-            close_tag = "</" tag ">"
-            pos = index(line, open_tag)
-            if (pos > 0) {
-                rest = substr(line, pos + length(open_tag))
-                endpos = index(rest, close_tag)
-                if (endpos > 0) {
-                    val = substr(rest, 1, endpos - 1)
-                    gsub(/^[ \t]+|[ \t]+$/, "", val)
-                    if (val != "") {
-                        print val
-                        exit
-                    }
+# Emit one tab-separated fact per line for the settings that affect compilation:
+#   P <property> <value>            project-level <properties>
+#   C <path-in-plugin> <value>      maven-compiler-plugin in <build><plugins>
+#   M <path-in-plugin> <value>      maven-compiler-plugin in <pluginManagement>
+# <profile> content is ignored because its activation cannot be determined statically.
+extract_pom_facts() {
+    strip_xml_comments "$1" | awk '
+        function record(p, v,    name, kind, sub_path) {
+            gsub(/[ \t\n]+/, " ", v)
+            sub(/^ /, "", v)
+            sub(/ $/, "", v)
+            if (v == "" || p ~ /\/profile\//) return
+            if (p ~ /^(\/project)?\/properties\/[^\/]+$/) {
+                name = p
+                sub(/^.*\//, "", name)
+                print "P\t" name "\t" v
+            } else if (match(p, /^(\/project)?\/build\/(pluginManagement\/)?plugins\/plugin\//)) {
+                sub_path = substr(p, RLENGTH + 1)
+                kind = (index(substr(p, 1, RLENGTH), "/pluginManagement/") > 0) ? "M" : "C"
+                if (sub_path == "artifactId") {
+                    artifact = v
+                } else {
+                    pending = pending kind "\t" sub_path "\t" v "\n"
                 }
             }
         }
-    '
-}
-
-extract_compiler_plugin_tag() {
-    file=$1
-    tag=$2
-    strip_xml_comments "$file" | awk -v tag="$tag" '
-        BEGIN { in_plugin = 0; is_compiler = 0; in_config = 0 }
-        {
-            if (index($0, "<plugin>") > 0) {
-                in_plugin = 1
-                is_compiler = 0
-                in_config = 0
-            }
-            if (in_plugin && index($0, "maven-compiler-plugin") > 0) {
-                is_compiler = 1
-            }
-            if (in_plugin && is_compiler && index($0, "<configuration>") > 0) {
-                in_config = 1
-            }
-            if (in_plugin && is_compiler && in_config) {
-                open_tag = "<" tag ">"
-                close_tag = "</" tag ">"
-                pos = index($0, open_tag)
-                if (pos > 0) {
-                    rest = substr($0, pos + length(open_tag))
-                    endpos = index(rest, close_tag)
-                    if (endpos > 0) {
-                        val = substr(rest, 1, endpos - 1)
-                        gsub(/^[ \t]+|[ \t]+$/, "", val)
-                        if (val != "") {
-                            print val
-                            exit
-                        }
+        { doc = doc $0 "\n" }
+        END {
+            # Regex separator: older BSD awk also splits on newlines for a plain "<"
+            n = split(doc, seg, /[<]/)
+            path = ""
+            is_leaf = 0
+            for (i = 2; i <= n; i++) {
+                gt = index(seg[i], ">")
+                if (gt == 0) continue
+                tag = substr(seg[i], 1, gt - 1)
+                if (tag ~ /^[?!]/) continue
+                if (tag ~ /^\//) {
+                    tag = substr(tag, 2)
+                    gsub(/[ \t\n]/, "", tag)
+                    if (is_leaf) record(path, text)
+                    is_leaf = 0
+                    if (index(path "/", "/" tag "/") == 0) continue
+                    do {
+                        last = path
+                        sub(/^.*\//, "", last)
+                        sub(/\/[^\/]*$/, "", path)
+                    } while (last != tag && path != "")
+                    if (tag == "plugin") {
+                        if (artifact == "maven-compiler-plugin") printf "%s", pending
+                        artifact = ""
+                        pending = ""
                     }
+                    continue
                 }
-            }
-            if (index($0, "</configuration>") > 0) {
-                in_config = 0
-            }
-            if (index($0, "</plugin>") > 0) {
-                in_plugin = 0
-                is_compiler = 0
-                in_config = 0
+                if (tag ~ /\/$/) {
+                    is_leaf = 0
+                    continue
+                }
+                sub(/[ \t\n].*$/, "", tag)
+                path = path "/" tag
+                text = substr(seg[i], gt + 1)
+                is_leaf = 1
             }
         }
     '
@@ -210,60 +219,23 @@ print_result() {
     printf 'preview=%s\n' "$(sanitize_cli_value "$3")"
     printf 'source=%s\n' "$(sanitize_cli_value "$4")"
     printf 'module_path=%s\n' "$(sanitize_cli_value "$5")"
+    if [ -n "$result_warning" ]; then
+        printf 'warning=%s\n' "$(sanitize_cli_value "$result_warning")"
+    fi
 }
 
 emit_if_valid() {
     raw_ver=$1
     source_label=$2
-    preview_flag=${3:-false}
+    preview_flag=${3:-$module_preview}
     major=$(normalize_major "$raw_ver")
-    if [ -n "$major" ]; then
+    # Anything outside 5-99 is not a Java feature release (a library version, a year, ...)
+    if [ -n "$major" ] && [ "${#major}" -le 2 ] && [ "$major" -ge 5 ]; then
         tier=$(resolve_tier "$major")
         print_result "$major" "$tier" "$preview_flag" "$source_label" "$module_dir"
         return 0
     fi
     return 1
-}
-
-detect_maven_preview() {
-    pom=$1
-    strip_xml_comments "$pom" | awk '
-        BEGIN { in_args = 0; in_plugin = 0; is_compiler = 0; in_config = 0; found = 0 }
-        {
-            if (index($0, "<plugin") > 0) {
-                in_plugin = 1
-                is_compiler = 0
-                in_config = 0
-                in_args = 0
-            }
-            if (in_plugin && index($0, "maven-compiler-plugin") > 0) {
-                is_compiler = 1
-            }
-            if (in_plugin && is_compiler && index($0, "<configuration") > 0) {
-                in_config = 1
-            }
-            if (in_plugin && is_compiler && (index($0, "<compilerArgs") > 0 || index($0, "<compilerArg>") > 0 || index($0, "<compilerArgument") > 0)) {
-                in_args = 1
-            }
-            if (in_plugin && is_compiler && (in_config || in_args) && index($0, "--enable-preview") > 0) {
-                found = 1
-                exit
-            }
-            if (index($0, "</compilerArgs>") > 0 || index($0, "</compilerArg>") > 0 || index($0, "</compilerArgument>") > 0) {
-                in_args = 0
-            }
-            if (index($0, "</configuration>") > 0) {
-                in_config = 0
-            }
-            if (index($0, "</plugin>") > 0) {
-                in_plugin = 0
-                is_compiler = 0
-                in_config = 0
-                in_args = 0
-            }
-        }
-        END { print (found ? "true" : "false") }
-    '
 }
 
 trim_outer_ws() {
@@ -315,19 +287,8 @@ for_each_pom_entry() {
     return 1
 }
 
-lookup_maven_prop_in_entry() {
-    pom_file=${1%%|*}
-    found=$(extract_xml_tag "$pom_file" "$2")
-    if [ -n "$found" ]; then
-        resolved=$found
-        return 0
-    fi
-    return 1
-}
-
 resolve_maven_value() {
     val=$(trim_outer_ws "$1")
-    pom_chain=$2
     depth=0
     while [ "$depth" -lt 5 ]; do
         case "$val" in
@@ -338,8 +299,8 @@ resolve_maven_value() {
                     val=""
                     break
                 fi
-                resolved=""
-                for_each_pom_entry "$pom_chain" lookup_maven_prop_in_entry "$prop_name" || true
+                resolved=$(lookup_maven_fact P "$prop_name")
+                resolved=${resolved%%"$TAB"*}
                 if [ -z "$resolved" ]; then
                     break
                 fi
@@ -528,57 +489,69 @@ build_pom_chain() {
     printf '%s\n' "$chain"
 }
 
-check_maven_preview_in_entry() {
-    [ "$(detect_maven_preview "${1%%|*}")" = "true" ]
-}
-
-detect_maven_in_entry() {
-    pom=${1%%|*}
-    pom_label=${1#*|}
-    pom_chain_arg=$2
-    preview_arg=$3
-
-    raw_ver=$(extract_xml_tag "$pom" "maven.compiler.release")
-    if [ -n "$raw_ver" ]; then
-        raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain_arg")
-        if emit_if_valid "$raw_ver" "$pom_label:maven.compiler.release" "$preview_arg"; then
-            return 0
-        fi
+# Append "<kind> <key> <value> <pom label>" facts for one POM in the parent chain.
+collect_pom_facts_cb() {
+    entry_facts=$(extract_pom_facts "${1%%|*}" | awk -v label="$(sanitize_cli_value "${1#*|}" | tr '\\' '/')" '{ print $0 "\t" label }')
+    if [ -n "$entry_facts" ]; then
+        maven_facts="${maven_facts}${entry_facts}${NL}"
     fi
-
-    for tag in release source target; do
-        raw_ver=$(extract_compiler_plugin_tag "$pom" "$tag")
-        if [ -n "$raw_ver" ]; then
-            raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain_arg")
-            if emit_if_valid "$raw_ver" "$pom_label:maven-compiler-plugin.$tag" "$preview_arg"; then
-                return 0
-            fi
-        fi
-    done
-
-    for tag in maven.compiler.source maven.compiler.target java.version; do
-        raw_ver=$(extract_xml_tag "$pom" "$tag")
-        if [ -n "$raw_ver" ]; then
-            raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain_arg")
-            if emit_if_valid "$raw_ver" "$pom_label:$tag" "$preview_arg"; then
-                return 0
-            fi
-        fi
-    done
-
     return 1
 }
 
-detect_maven() {
-    root_pom=$1
-    pom_chain=$(build_pom_chain "$root_pom")
+# Print "<value><TAB><pom label>" for the nearest POM declaring this fact.
+lookup_maven_fact() {
+    printf '%s' "$maven_facts" | awk -F'\t' -v kind="$1" -v key="$2" '
+        !done && $1 == kind && $2 == key { print $3 "\t" $4; done = 1 }
+    '
+}
 
-    preview=false
-    if for_each_pom_entry "$pom_chain" check_maven_preview_in_entry; then
-        preview=true
+emit_maven_fact() {
+    fact=$(lookup_maven_fact "$1" "$2")
+    [ -n "$fact" ] || return 1
+    raw_ver=$(resolve_maven_value "${fact%%"$TAB"*}")
+    emit_if_valid "$raw_ver" "${fact#*"$TAB"}:$3" "$4"
+}
+
+detect_maven_preview() {
+    if printf '%s' "$maven_facts" | awk -F'\t' '
+        ($1 == "C" || $1 == "M") && $2 ~ /(^|\/)configuration\// && index($3, "--enable-preview") > 0 { found = 1 }
+        END { exit(found ? 0 : 1) }
+    '; then
+        printf 'true'
+        return 0
     fi
+    for spec in C:configuration/enablePreview M:configuration/enablePreview P:maven.compiler.enablePreview; do
+        fact=$(lookup_maven_fact "${spec%%:*}" "${spec#*:}")
+        if [ -n "$fact" ]; then
+            if [ "$(resolve_maven_value "${fact%%"$TAB"*}")" = "true" ]; then
+                printf 'true'
+            else
+                printf 'false'
+            fi
+            return 0
+        fi
+    done
+    printf 'false'
+}
 
-    for_each_pom_entry "$pom_chain" detect_maven_in_entry "$pom_chain" "$preview"
+# Mirrors Maven: <release> beats <source>/<target>; for each parameter, explicit plugin
+# configuration beats the maven.compiler.* property; nearer POMs beat their parents.
+detect_maven() {
+    maven_facts=""
+    for_each_pom_entry "$(build_pom_chain "$1")" collect_pom_facts_cb || true
+    module_preview=$(detect_maven_preview)
+
+    for param in release source target; do
+        for kind in C M; do
+            if emit_maven_fact "$kind" "configuration/$param" "maven-compiler-plugin.$param" "$module_preview"; then
+                return 0
+            fi
+        done
+        if emit_maven_fact P "maven.compiler.$param" "maven.compiler.$param" "$module_preview"; then
+            return 0
+        fi
+    done
+    emit_maven_fact P java.version java.version "$module_preview"
 }
 
 normalize_gradle_value() {
@@ -776,36 +749,57 @@ lookup_toml_version() {
     '
 }
 
+# Remove comments while leaving string literals (URLs, '**/*.java' globs) untouched.
 strip_gradle_comments() {
-    tr -d '\r' <"$1" | awk '
-        BEGIN { in_block = 0 }
+    tr -d '\r' <"$1" | awk -v sq="'" '
+        BEGIN { in_block = 0; quote = "" }
         {
             line = $0
+            n = length(line)
             out = ""
-            while (length(line) > 0) {
+            i = 1
+            while (i <= n) {
+                ch = substr(line, i, 1)
+                two = substr(line, i, 2)
+                three = substr(line, i, 3)
                 if (in_block) {
-                    b_end = index(line, "*/")
-                    if (b_end > 0) {
-                        line = substr(line, b_end + 2)
+                    if (two == "*/") {
                         in_block = 0
+                        i += 2
                     } else {
-                        line = ""
+                        i++
                     }
+                } else if (quote != "") {
+                    if (ch == "\\") {
+                        out = out two
+                        i += 2
+                    } else if (substr(line, i, length(quote)) == quote) {
+                        out = out quote
+                        i += length(quote)
+                        quote = ""
+                    } else {
+                        out = out ch
+                        i++
+                    }
+                } else if (two == "/*") {
+                    in_block = 1
+                    i += 2
+                } else if (two == "//") {
+                    break
+                } else if (three == "\"\"\"" || three == sq sq sq) {
+                    quote = three
+                    out = out three
+                    i += 3
                 } else {
-                    b_start = index(line, "/*")
-                    s_start = index(line, "//")
-                    if (b_start > 0 && (s_start == 0 || b_start < s_start)) {
-                        out = out substr(line, 1, b_start - 1)
-                        line = substr(line, b_start + 2)
-                        in_block = 1
-                    } else if (s_start > 0) {
-                        out = out substr(line, 1, s_start - 1)
-                        line = ""
-                    } else {
-                        out = out line
-                        line = ""
+                    if (ch == "\"" || ch == sq) {
+                        quote = ch
                     }
+                    out = out ch
+                    i++
                 }
+            }
+            if (length(quote) == 1) {
+                quote = ""
             }
             print out
         }
@@ -887,63 +881,230 @@ detect_gradle_preview() {
     '
 }
 
-detect_gradle_file() {
-    gradle_file=$1
-    gradle_name=$2
-    preview_override=${3:-false}
-    clean_content=$(strip_gradle_comments "$gradle_file")
-    preview=$preview_override
-    if [ "$preview" != "true" ]; then
-        preview=$(detect_gradle_preview "$clean_content")
-    fi
+# Print, one per line, the expression following each match of a pattern that ends in
+# "=", ",", whitespace, or an opening bracket. Matches inside a block opened by
+# skip_pat (for example compileTestJava { ... }) are ignored.
+extract_gradle_exprs() {
+    printf '%s\n' "$1" | awk -v pat="$2" -v skip_pat="${3:-}" '
+        function in_skipped_block(before,    rest, level, k, c) {
+            rest = before
+            while (match(rest, skip_pat)) {
+                rest = substr(rest, RSTART + RLENGTH - 1)
+                if (rest ~ /^[.][^\n]*$/) return 1
+                level = 0
+                for (k = 1; k <= length(rest); k++) {
+                    c = substr(rest, k, 1)
+                    if (c == "{") {
+                        level++
+                    } else if (c == "}") {
+                        level--
+                        if (level <= 0) break
+                    } else if (c == "\n" && level == 0) {
+                        break
+                    }
+                }
+                if (level > 0) return 1
+                rest = substr(rest, 2)
+            }
+            return 0
+        }
+        { doc = doc $0 "\n" }
+        END {
+            pos = 1
+            total = length(doc)
+            while (pos <= total && match(substr(doc, pos), pat)) {
+                start = pos + RSTART - 1
+                pos = start + RLENGTH
+                opener = substr(doc, pos - 1, 1)
+                if (opener == "=" && substr(doc, pos, 1) == "=") continue
+                if (opener ~ /[ \t]/ && substr(doc, pos, 1) !~ /[A-Za-z0-9_"\047]/) continue
+                if (skip_pat != "" && in_skipped_block(substr(doc, 1, start - 1))) continue
+                depth = 0
+                expr = ""
+                for (i = pos; i <= total; i++) {
+                    ch = substr(doc, i, 1)
+                    if (ch ~ /[({[]/) {
+                        depth++
+                    } else if (ch == ")" || ch == "}" || ch == "]") {
+                        if (depth == 0) break
+                        depth--
+                    } else if (depth == 0 && opener !~ /[({]/ && (ch == "\n" || ch == ";")) {
+                        break
+                    }
+                    expr = expr ch
+                }
+                gsub(/[ \t\n]+/, " ", expr)
+                if (expr !~ /^ ?$/) print expr
+            }
+        }
+    '
+}
 
-    # 1. JavaLanguageVersion.of(...)
-    raw_ver=$(printf '%s\n' "$clean_content" | sed -n 's/.*JavaLanguageVersion\.of([[:space:]]*["'\'']\{0,1\}\([0-9.][0-9.]*\)["'\'']\{0,1\}[[:space:]]*).*/\1/p' | head -n 1)
-    if emit_if_valid "$raw_ver" "$gradle_name:JavaLanguageVersion.of" "$preview"; then
-        return 0
-    fi
+check_gradle_property_dir() {
+    [ -f "$1/gradle.properties" ] || return 1
+    prop_val=$(tr -d '\r' <"$1/gradle.properties" | awk -v key="$2" '
+        {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            if (line ~ /^[#!]/ || !match(line, /[ \t]*[=:][ \t]*/)) next
+            if (substr(line, 1, RSTART - 1) == key) val = substr(line, RSTART + RLENGTH)
+        }
+        END { print val }
+    ')
+    [ -n "$prop_val" ] || return 1
+    printf '%s\n' "$prop_val"
+}
 
-    # 2. jvmToolchain(...)
-    raw_ver=$(printf '%s\n' "$clean_content" | sed -n 's/.*jvmToolchain([[:space:]]*["'\'']\{0,1\}\([0-9.][0-9.]*\)["'\'']\{0,1\}[[:space:]]*).*/\1/p' | head -n 1)
-    if emit_if_valid "$raw_ver" "$gradle_name:jvmToolchain" "$preview"; then
-        return 0
-    fi
+resolve_gradle_var_in_content() {
+    var_re=$(printf '%s' "$1" | sed 's/\./[.]/g')
+    var_exprs=$(extract_gradle_exprs "$2" "(^|[^A-Za-z0-9_])${var_re}[ \\t]*(:[ \\t]*[A-Za-z]+[?]?[ \\t]*)?=|${var_re}[\"\\047][ \\t]*([]][ \\t]*=|,)|${var_re}[ \\t]+by[ \\t]+extra[ \\t]*[(]")
+    [ -n "$var_exprs" ] || return 1
+    while IFS= read -r var_expr; do
+        if var_hit=$(resolve_gradle_expr "$var_expr" "$2" "$3" "$4"); then
+            printf '%s\n' "$var_hit"
+            return 0
+        fi
+    done <<EOF_EXPRS
+$var_exprs
+EOF_EXPRS
+    return 1
+}
 
-    # 3. options.release (= N or .set(N))
-    raw_ver=$(printf '%s\n' "$clean_content" | sed -n 's/.*options\.release[[:space:]]*\(\.set(\|=\)[[:space:]]*\([0-9][0-9]*\).*/\2/p' | head -n 1)
-    if emit_if_valid "$raw_ver" "$gradle_name:options.release" "$preview"; then
-        return 0
-    fi
-
-    # 4. sourceCompatibility / targetCompatibility
-    for prop in sourceCompatibility targetCompatibility; do
-        rhs=$(printf '%s\n' "$clean_content" | sed -n "s/.*${prop}[[:space:]]*=[[:space:]]*//p" | head -n 1)
-        if [ -n "$rhs" ]; then
-            major=$(normalize_gradle_value "$rhs")
-            if emit_if_valid "$major" "$gradle_name:$prop" "$preview"; then
+check_gradle_var_dir() {
+    for var_file in "$1/build.gradle" "$1/build.gradle.kts"; do
+        if [ -f "$var_file" ]; then
+            if var_found=$(resolve_gradle_var_in_content "$2" "$(strip_gradle_comments "$var_file")" "$1" "$3"); then
+                printf '%s\n' "$var_found"
                 return 0
             fi
         fi
     done
+    return 1
+}
 
-    # 5. Version catalog references (libs.versions.<alias> or findVersion("<alias>"))
-    aliases=$(extract_catalog_aliases_from_gradle "$clean_content")
-    if [ -n "$aliases" ]; then
-        toml_file=$(find_libs_versions_toml "$(dirname -- "$gradle_file")" || true)
-        if [ -n "$toml_file" ]; then
-            for alias_key in $aliases; do
-                entry=$(lookup_toml_version "$toml_file" "$alias_key")
-                if [ -n "$entry" ]; then
-                    matched_key=${entry%%|*}
-                    raw_ver=${entry#*|}
-                    if emit_if_valid "$raw_ver" "gradle/libs.versions.toml:versions.$matched_key" "$preview"; then
-                        return 0
-                    fi
-                fi
-            done
-        fi
+# Statically resolve a Java version expression: literals, JavaVersion constants, version
+# catalog references, local/ext variables, and gradle.properties entries.
+# Prints "<major>|<source override>". Always call in a command substitution: the
+# function recurses, and POSIX sh has no local variables.
+resolve_gradle_expr() {
+    expr=$(trim_outer_ws "$1")
+    expr_content=$2
+    expr_dir=$3
+    expr_depth=$4
+    [ "$expr_depth" -lt 5 ] || return 1
+    expr_next=$((expr_depth + 1))
+
+    case "$expr" in
+        *JavaVersion.VERSION_[0-9]*)
+            expr_major=$(normalize_gradle_value "$expr")
+            [ -n "$expr_major" ] || return 1
+            printf '%s|\n' "$expr_major"
+            return 0
+            ;;
+    esac
+
+    expr=$(printf '%s' "$expr" | sed \
+        -e 's/^JavaVersion\.toVersion[[:space:]]*(\(.*\))[^)]*$/\1/' \
+        -e 's/^JavaLanguageVersion\.of[[:space:]]*(\(.*\))[^)]*$/\1/' \
+        -e 's/^Integer\.parseInt[[:space:]]*(\(.*\))[^)]*$/\1/' \
+        -e 's/^Integer\.valueOf[[:space:]]*(\(.*\))[^)]*$/\1/' \
+        -e 's/^[[:space:]]*//')
+
+    expr_aliases=$(extract_catalog_aliases_from_gradle "$expr")
+    if [ -n "$expr_aliases" ]; then
+        expr_toml=$(find_libs_versions_toml "$expr_dir") || return 1
+        for expr_alias in $expr_aliases; do
+            expr_entry=$(lookup_toml_version "$expr_toml" "$expr_alias")
+            expr_major=$(normalize_major "${expr_entry#*|}")
+            if [ -n "$expr_major" ]; then
+                printf '%s|gradle/libs.versions.toml:versions.%s\n' "$expr_major" "${expr_entry%%|*}"
+                return 0
+            fi
+        done
+        return 1
     fi
 
+    case "${expr#[\"\']}" in
+        [0-9]*)
+            printf '%s|\n' "$(normalize_major "$expr")"
+            return 0
+            ;;
+    esac
+
+    # "$name" / "${name}", then accessor("name") / accessor["name"], then a bare identifier
+    expr_name=$(printf '%s\n' "$expr" | sed -n 's/^"\${\{0,1\}\([A-Za-z_][A-Za-z0-9_.]*\).*/\1/p')
+    if [ -z "$expr_name" ]; then
+        expr_name=$(printf '%s\n' "$expr" | sed -n 's/^(*[A-Za-z_.]*[[:space:]]*[([][[:space:]]*["'\'']\([A-Za-z0-9_.-][A-Za-z0-9_.-]*\)["'\''].*/\1/p')
+    fi
+    if [ -z "$expr_name" ]; then
+        expr_name=$(printf '%s\n' "$expr" | sed -n 's/^(*\([A-Za-z_][A-Za-z0-9_.]*\).*/\1/p')
+        for expr_prefix in rootProject. project. ext. extra.; do
+            expr_name=${expr_name#"$expr_prefix"}
+        done
+        for expr_suffix in .get .toInt .toInteger .toString .asInt; do
+            expr_name=${expr_name%"$expr_suffix"}
+        done
+    fi
+    [ -n "$expr_name" ] || return 1
+
+    if resolve_gradle_var_in_content "$expr_name" "$expr_content" "$expr_dir" "$expr_next"; then
+        return 0
+    fi
+    if expr_prop=$(walk_up "$expr_dir" check_gradle_property_dir "$expr_name"); then
+        expr_major=$(normalize_major "$expr_prop")
+        if [ -n "$expr_major" ]; then
+            printf '%s|\n' "$expr_major"
+            return 0
+        fi
+    fi
+    if ! at_walk_boundary "$expr_dir"; then
+        if walk_up "$(dirname -- "$expr_dir")" check_gradle_var_dir "$expr_name" "$expr_next"; then
+            return 0
+        fi
+    fi
+    case "$expr" in
+        *'?:'*)
+            resolve_gradle_expr "${expr#*\?:}" "$expr_content" "$expr_dir" "$expr_next"
+            return $?
+            ;;
+    esac
+    return 1
+}
+
+emit_gradle_setting() {
+    setting_exprs=$(extract_gradle_exprs "$clean_content" "$1" 'compile[A-Z][A-Za-z0-9]*Java[^A-Za-z0-9]|launcherFor[^A-Za-z0-9]')
+    [ -n "$setting_exprs" ] || return 1
+    while IFS= read -r setting_expr; do
+        if setting_hit=$(resolve_gradle_expr "$setting_expr" "$clean_content" "$(dirname -- "$gradle_file")" 0); then
+            setting_label=${setting_hit#*|}
+            if emit_if_valid "${setting_hit%%|*}" "${setting_label:-$gradle_name:$2}" "$preview"; then
+                return 0
+            fi
+        fi
+    done <<EOF_EXPRS
+$setting_exprs
+EOF_EXPRS
+    return 1
+}
+
+# The lowest effective level wins in Gradle: options.release overrides
+# source/targetCompatibility, which override the toolchain's language version.
+detect_gradle_file() {
+    gradle_file=$1
+    gradle_name=$2
+    preview=${3:-false}
+    clean_content=$(strip_gradle_comments "$gradle_file")
+    if [ "$preview" != "true" ]; then
+        preview=$(detect_gradle_preview "$clean_content")
+    fi
+
+    assign='([ \t]*(=|[.]set[ \t]*[(]|[(])|[ \t]+)'
+    emit_gradle_setting "ptions([(][)])?([.]|([.]apply)?[ \\t\\n]*[{][ \\t\\n]*)(release|getRelease[(][)])$assign" options.release && return 0
+    emit_gradle_setting "[sS]ourceCompatibility$assign" sourceCompatibility && return 0
+    emit_gradle_setting "[tT]argetCompatibility$assign" targetCompatibility && return 0
+    emit_gradle_setting 'JavaLanguageVersion[.]of[ \t]*[(]' JavaLanguageVersion.of && return 0
+    emit_gradle_setting 'jvmToolchain[ \t]*[(]' jvmToolchain && return 0
+    emit_gradle_setting '(languageVersion|getLanguageVersion[(][)])[ \t]*(=|[.]set[ \t]*[(])' languageVersion && return 0
     return 1
 }
 
@@ -1126,17 +1287,58 @@ detect_gradle_ancestor_build() {
     walk_up "$parent" check_gradle_ancestor_dir "$mod_preview"
 }
 
+check_gradle_ancestor_preview_dir() {
+    [ -f "$1/settings.gradle" ] || [ -f "$1/settings.gradle.kts" ] || return 1
+    for shared_file in "$1/build.gradle" "$1/build.gradle.kts"; do
+        if [ -f "$shared_file" ]; then
+            shared_blocks=$(extract_gradle_exprs "$(strip_gradle_comments "$shared_file")" '(subprojects|allprojects)[)]?[ \t]*([.]configureEach|[.]forEach)?[ \t]*[{]')
+            [ "$(detect_gradle_preview "$shared_blocks")" = "true" ] && return 0
+        fi
+    done
+    return 1
+}
+
+# Precompiled convention plugins are matched by file name only, so a generic id such
+# as "java" cannot pull preview mode in from an unrelated convention.
+check_gradle_convention_preview_dir() {
+    for conv_root in "$1/buildSrc/src" "$1/build-logic"; do
+        [ -d "$conv_root" ] || continue
+        for conv_id in $2; do
+            conv_files=$(find "$conv_root" -type f \( -name "$conv_id.gradle" -o -name "$conv_id.gradle.kts" \) \
+                ! -path '*/build/*' ! -path '*/.gradle/*' 2>/dev/null)
+            [ -n "$conv_files" ] || continue
+            while IFS= read -r conv_file; do
+                [ "$(detect_gradle_preview "$(strip_gradle_comments "$conv_file")")" = "true" ] && return 0
+            done <<EOF_FILES
+$conv_files
+EOF_FILES
+        done
+    done
+    return 1
+}
+
+detect_gradle_module_preview() {
+    if [ "$(detect_gradle_preview "$(strip_gradle_comments "$2")")" = "true" ] ||
+        walk_up "$1" check_gradle_convention_preview_dir "$(extract_applied_plugin_ids "$2")"; then
+        printf 'true'
+    elif ! at_walk_boundary "$1" && walk_up "$(dirname -- "$1")" check_gradle_ancestor_preview_dir; then
+        printf 'true'
+    else
+        printf 'false'
+    fi
+}
+
 detect_gradle_module() {
     mod_dir=$1
     gradle_file=$2
     gradle_name=$3
 
-    if detect_gradle_file "$gradle_file" "$gradle_name"; then
+    mod_preview=$(detect_gradle_module_preview "$mod_dir" "$gradle_file")
+    module_preview=$mod_preview
+
+    if detect_gradle_file "$gradle_file" "$gradle_name" "$mod_preview"; then
         return 0
     fi
-
-    mod_clean=$(strip_gradle_comments "$gradle_file")
-    mod_preview=$(detect_gradle_preview "$mod_clean")
 
     if detect_gradle_conventions "$mod_dir" "$gradle_file" "$mod_preview"; then
         return 0
@@ -1155,6 +1357,14 @@ detect_gradle_module() {
 
 normalize_toolchain_version() {
     tv=$(printf '%s' "$1" | tr -d ' \t\r\n"'\''')
+    # Older GraalVM ids carry both versions: graalvm-ce-java17-22.3.0, 22.3.r17-grl
+    graal_java=$(printf '%s\n' "$tv" | sed -n \
+        -e 's/^.*java\([0-9][0-9]*\)-.*$/\1/p' \
+        -e 's/^[0-9.]*\.r\([0-9][0-9]*\)-.*$/\1/p' | head -n 1)
+    if [ -n "$graal_java" ]; then
+        printf '%s' "$graal_java"
+        return 0
+    fi
     while [ -n "$tv" ]; do
         case "$tv" in
             [0-9]*)
@@ -1423,6 +1633,7 @@ check_module_dir() {
     d=$1
     if [ -f "$d/pom.xml" ]; then
         module_dir=$d
+        build_file=pom.xml
         if detect_maven "$module_dir/pom.xml"; then
             return 0
         fi
@@ -1432,6 +1643,7 @@ check_module_dir() {
     for gradle_name in build.gradle build.gradle.kts; do
         if [ -f "$d/$gradle_name" ]; then
             module_dir=$d
+            build_file=$gradle_name
             if detect_gradle_module "$module_dir" "$module_dir/$gradle_name" "$gradle_name"; then
                 return 0
             fi
@@ -1453,6 +1665,9 @@ if detect_toolchain_files "$module_dir"; then
 fi
 
 # Fallback 2: active Java runtime (JAVA_HOME, then PATH java -version)
+if [ -n "$build_file" ]; then
+    result_warning="no Java version could be resolved from $build_file; the local runtime may not match the build target, so inspect the build configuration manually"
+fi
 if detect_java_runtime; then
     exit 0
 fi

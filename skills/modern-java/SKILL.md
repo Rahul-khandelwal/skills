@@ -13,10 +13,10 @@ Write idiomatic Java tailored to the project's configured JDK version rather tha
 Run the zero-dependency POSIX shell detector against the target `.java` file or module directory before writing or reviewing Java code (works on Linux, macOS, containers, WSL, and Windows Git Bash):
 
 ```sh
-sh skills/modern-java/scripts/detect-jdk.sh <target-path>
+sh <skill-dir>/scripts/detect-jdk.sh <target-path>
 ```
 
-See [scripts/detect-jdk.sh](scripts/detect-jdk.sh).
+`<skill-dir>` is the directory containing this `SKILL.md` (for example, `.claude/skills/modern-java` or `~/.agents/skills/modern-java`), not a path inside the user's project. See [scripts/detect-jdk.sh](scripts/detect-jdk.sh). For a `.java` file you are about to create, pass its intended path; the detector resolves it from the nearest existing directory.
 
 In multi-module repositories or polyglot monorepos, **always re-run detection whenever switching to a different Java file, module, or service in the same session**—never reuse an earlier module's `major_version`, `tier`, or `preview` result across modules.
 
@@ -26,6 +26,9 @@ The detector walks upward from `<target-path>` to the nearest enclosing build mo
 - `preview`: Whether `--enable-preview` is explicitly enabled in the active module (`true` or `false`).
 - `source`: Build descriptor, toolchain pin file, or runtime used for detection.
 - `module_path`: Resolved path to the enclosing module directory.
+- `warning`: Printed only when a build file exists but no Java version could be resolved from it.
+
+**Do not trust a runtime fallback blindly.** If `warning` is present, or `source` is `JAVA_HOME:release`, `JAVA_HOME:java -version`, or `java -version` while the project has a build file, the result describes the local machine rather than the build target. Inspect the build configuration (external parent POMs, custom plugins, computed versions) using the manual steps below, and ask the user if the target is still unclear.
 
 Precedence order (build configuration always overrides `JAVA_HOME` and `java -version`):
 1. Nearest enclosing `pom.xml` (including `<parent>` POM inheritance and `${...}` properties) or `build.gradle` / `build.gradle.kts` (including `gradle/libs.versions.toml` and `buildSrc` / `build-logic` conventions).
@@ -36,8 +39,8 @@ Precedence order (build configuration always overrides `JAVA_HOME` and `java -ve
 
 When POSIX `sh` is unavailable (native Windows PowerShell or CMD without Git Bash or WSL), inspect files manually in the same precedence order from the target file upward:
 
-1. **Maven (`pom.xml`)**: Walk upward to the nearest `pom.xml` (and follow `<parent><relativePath>` or `../pom.xml`). Check `<maven.compiler.release>`, `<maven-compiler-plugin>` `<release>`/`<source>`/`<target>`, `<maven.compiler.source>`, `<maven.compiler.target>`, and `<java.version>`, resolving any `${...}` property values, and check whether `--enable-preview` is configured in compiler arguments.
-2. **Gradle (`build.gradle` / `build.gradle.kts`)**: Walk upward to the nearest build script. Check `JavaLanguageVersion.of(...)`, `jvmToolchain(...)`, `options.release`, `sourceCompatibility`, and `targetCompatibility`, plus `gradle/libs.versions.toml` (`[versions]`) and `buildSrc` / `build-logic` convention plugins if not specified inline, and check compiler/JVM arguments for `--enable-preview`.
+1. **Maven (`pom.xml`)**: Walk upward to the nearest `pom.xml` (and follow `<parent><relativePath>` or `../pom.xml`). Resolve `release` first, then `source`, then `target`; for each, `maven-compiler-plugin` `<configuration>` (`<release>`/`<source>`/`<target>`) beats the matching `<maven.compiler.release>`, `<maven.compiler.source>`, or `<maven.compiler.target>` property, and a child POM beats its parent. Use `<java.version>` last. Resolve any `${...}` property values, ignore inactive `<profile>` values, and check for `--enable-preview` in compiler arguments or `<enablePreview>` / `<maven.compiler.enablePreview>` set to `true`.
+2. **Gradle (`build.gradle` / `build.gradle.kts`)**: Walk upward to the nearest build script. Check `options.release`, then `sourceCompatibility` / `targetCompatibility`, then the toolchain (`JavaLanguageVersion.of(...)`, `jvmToolchain(...)`), because a lower release or compatibility level overrides a newer toolchain. Resolve variables from the script, `gradle.properties`, and `gradle/libs.versions.toml` (`[versions]`), and check `buildSrc` / `build-logic` convention plugins and the root build if not specified inline. Check compiler/JVM arguments for `--enable-preview`, including the root `subprojects` / `allprojects` blocks.
 3. **Toolchain pin files**: If the build file omits a Java version, check `.sdkmanrc`, then `.tool-versions`, then `mise.toml`, then `.java-version`.
 4. **Runtime fallback**: Only if none of the above specifies a version, run `java -version`.
 
@@ -54,6 +57,7 @@ Follow these rules based on the detected `tier`, `major_version`, and `preview` 
 - **Non-LTS & Post-25 Mapping**: Intermediate non-LTS versions (`9–10 -> 8`, `12–16 -> 11`, `18–20 -> 17`, `22–24 -> 21`) and post-25 releases (`26+ -> 25`) map downward to the highest covered LTS `tier` up to `25` (with `<= 10` mapped to the `tier=8` safe floor). Never emit features newer than `major_version` or unverified post-25 APIs.
 - **Strict Preview & Incubator Gating**:
   - Never emit `--enable-preview` features (such as `StructuredTaskScope`, `StableValue`, or primitive patterns) unless `preview=true` is explicitly detected.
+  - On `major_version=26` or newer, preview APIs may have been renamed, changed, or finalized since JDK 25; verify them against that exact JDK before use even when `preview=true`.
   - Never emit incubator features (such as `jdk.incubator.vector`) unless the incubator module flag is explicitly configured.
   - Never emit withdrawn features such as String Templates (`STR."..."`).
 

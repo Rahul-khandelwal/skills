@@ -32,7 +32,7 @@ Cumulative delta on top of Java 21. Strictly separate finalized JDK 22–25 APIs
 - **Class-File API** (JDK 24, JEP 484):
   - Use `java.lang.classfile.*` (`ClassFile`) for bytecode generation and transformation without external ASM version skew.
 - **Cryptography**:
-  - Key Derivation Function API `javax.crypto.KDF` (HKDF, Argon2) (JDK 25, JEP 510); Quantum-Resistant ML-KEM and ML-DSA (JDK 24, JEP 496, JEP 497).
+  - Key Derivation Function API `javax.crypto.KDF` (JDK 25, JEP 510; the JDK ships HKDF only, so Argon2 and other algorithms need a third-party provider); Quantum-Resistant ML-KEM and ML-DSA (JDK 24, JEP 496, JEP 497).
 
 ### JVM & Runtime
 
@@ -43,7 +43,7 @@ Cumulative delta on top of Java 21. Strictly separate finalized JDK 22–25 APIs
 
 ### `--enable-preview` Required (`preview=true` only)
 
-Never emit these unless `preview=true` is explicitly detected in the active module's build configuration:
+Never emit these unless `preview=true` is explicitly detected in the active module's build configuration. This list describes `major_version=25` only: preview APIs change between releases (for example, `StableValue` was replaced by `LazyConstant` in JDK 26), so on newer JDKs verify the API for that exact release first.
 
 - **Stable Values** (`java.lang.StableValue`) — 1st Preview in JDK 25 (JEP 502).
 - **Structured Concurrency** (`StructuredTaskScope`, `Joiner`) — 5th Preview in JDK 25 (JEP 505).

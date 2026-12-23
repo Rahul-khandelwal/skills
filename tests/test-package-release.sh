@@ -42,6 +42,54 @@ test_root_dual_licenses() {
     pass "$test_name"
 }
 
+test_license_checksum_and_skill_copies() {
+    test_name="package: LICENSE-APACHE matches apache.org and the skill ships both licenses"
+    if command -v sha256sum >/dev/null 2>&1; then
+        apache_sum=$(sha256sum <"$REPO_ROOT/LICENSE-APACHE")
+    else
+        apache_sum=$(shasum -a 256 <"$REPO_ROOT/LICENSE-APACHE")
+    fi
+    if [ "${apache_sum%% *}" != "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" ]; then
+        fail "$test_name (LICENSE-APACHE is not the official text)"
+        return
+    fi
+    for license_name in LICENSE-MIT LICENSE-APACHE; do
+        if ! cmp -s "$REPO_ROOT/$license_name" "$SKILL_DIR/$license_name"; then
+            fail "$test_name (skill copy of $license_name is missing or differs)"
+            return
+        fi
+    done
+    pass "$test_name"
+}
+
+test_installed_skill_is_self_contained() {
+    test_name="package: installed copy runs and docs do not use a repo-only detector path"
+    if grep -n 'sh skills/modern-java/' "$SKILL_FILE" "$REPO_ROOT/README.md" >/dev/null; then
+        fail "$test_name (docs run the detector from a path that only exists in this repository)"
+        return
+    fi
+    app="$TMP_ROOT/installed app"
+    mkdir -p "$app/.git" "$app/.claude/skills"
+    cp -R "$SKILL_DIR" "$app/.claude/skills/"
+    printf '17\n' >"$app/.java-version"
+    output=$(cd "$app" && sh .claude/skills/modern-java/scripts/detect-jdk.sh . 2>&1) || true
+    if [ "$(get_kv major_version "$output")" != "17" ]; then
+        fail "$test_name (installed detector failed: $output)"
+        return
+    fi
+    pass "$test_name"
+}
+
+test_java_25_reference_claims() {
+    test_name="package: Java 25 reference limits KDF to HKDF and scopes previews to JDK 25"
+    ref="$SKILL_DIR/references/java-25.md"
+    if grep -Fq 'HKDF, Argon2' "$ref" || ! grep -Fq 'ships HKDF only' "$ref" || ! grep -Fq '`major_version=25` only' "$ref"; then
+        fail "$test_name"
+        return
+    fi
+    pass "$test_name"
+}
+
 test_skill_frontmatter_license_and_triggers() {
     test_name="package: SKILL.md frontmatter declares MIT OR Apache-2.0 license, auto-invocation, and broad Java triggers"
 
@@ -268,6 +316,9 @@ test_github_ci_workflow() {
 }
 
 test_root_dual_licenses
+test_license_checksum_and_skill_copies
+test_installed_skill_is_self_contained
+test_java_25_reference_claims
 test_skill_frontmatter_license_and_triggers
 test_codex_openai_yaml_metadata
 test_skill_untrusted_repo_wrapper_caution
