@@ -173,6 +173,50 @@ EOF
     pass "security: valid external absolute JAVA_HOME/bin/java without release still works"
 }
 
+test_java_runtime_rejects_excessive_symlink_chain() {
+    root="$TMP_ROOT/java-symlink-chain"
+    mkdir -p "$root/repo/.git" "$root/repo/app" "$root/external-jdk/bin" "$root/links" "$root/path-bin"
+    no_java=$(make_no_java_bin)
+    marker="$root/symlink-java.marker"
+
+    cat >"$root/links/real-java" <<EOF
+#!/bin/sh
+: >"$marker"
+echo 'openjdk version "17.0.11" 2024-04-16' >&2
+EOF
+    chmod +x "$root/links/real-java"
+
+    ln -s "$root/links/real-java" "$root/links/j1"
+    i=1
+    while [ "$i" -lt 8 ]; do
+        next=$((i + 1))
+        ln -s "$root/links/j${i}" "$root/links/j${next}"
+        i=$next
+    done
+    ln -s "$root/links/j8" "$root/external-jdk/bin/java"
+    ln -s "$root/links/j8" "$root/path-bin/java"
+
+    if env -i JAVA_HOME="$root/external-jdk" PATH="$no_java" HOME="${HOME:-}" "$DETECTOR" "$root/repo/app" >/dev/null 2>&1; then
+        fail "security: JAVA_HOME/bin/java with >8 symlink hops should be rejected"
+        return
+    fi
+    if [ -e "$marker" ]; then
+        fail "security: JAVA_HOME/bin/java with >8 symlink hops was executed"
+        return
+    fi
+
+    if env -i PATH="$root/path-bin:$no_java" HOME="${HOME:-}" "$DETECTOR" "$root/repo/app" >/dev/null 2>&1; then
+        fail "security: PATH java with >8 symlink hops should be rejected"
+        return
+    fi
+    if [ -e "$marker" ]; then
+        fail "security: PATH java with >8 symlink hops was executed"
+        return
+    fi
+
+    pass "security: java binary >8-hop symlink chain fails closed without execution"
+}
+
 # Slice 3: Maven parent POM <relativePath> bounded by .git repo root and HOME ceiling
 test_maven_parent_pom_cannot_escape_git_root() {
     root="$TMP_ROOT/pom-escape-git"
@@ -258,6 +302,168 @@ EOF
     fi
 
     pass "security: Maven parent POM relativePath respects HOME boundary"
+}
+
+test_maven_parent_pom_rejects_excessive_symlink_chain() {
+    root="$TMP_ROOT/pom-symlink-chain"
+    mkdir -p "$root/repo/.git" "$root/repo/app" "$root/repo/parent" "$root/repo/links"
+    no_java=$(make_no_java_bin)
+
+    cat >"$root/repo/parent/target-pom.xml" <<'EOF'
+<project>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+  </properties>
+</project>
+EOF
+    ln -s "$root/repo/parent/target-pom.xml" "$root/repo/links/l1.xml"
+    i=1
+    while [ "$i" -lt 9 ]; do
+        next=$((i + 1))
+        ln -s "$root/repo/links/l${i}.xml" "$root/repo/links/l${next}.xml"
+        i=$next
+    done
+
+    cat >"$root/repo/app/pom.xml" <<'EOF'
+<project>
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0.0</version>
+    <relativePath>../links/l9.xml</relativePath>
+  </parent>
+  <artifactId>app</artifactId>
+</project>
+EOF
+
+    if output=$(env -i PATH="$no_java" HOME="${HOME:-}" "$DETECTOR" "$root/repo/app" 2>&1); then
+        fail "security: parent POM with >8 symlink hops should be blocked (got: $output)"
+        return
+    fi
+
+    pass "security: Maven parent POM >8-hop symlink chain fails closed"
+}
+
+test_maven_parent_pom_cannot_traverse_through_home_to_sibling() {
+    root="$TMP_ROOT/pom-home-sibling"
+    fake_home="$root/home"
+    mkdir -p "$fake_home/untrusted/app" "$fake_home/sibling"
+    no_java=$(make_no_java_bin)
+
+    cat >"$fake_home/sibling/pom.xml" <<'EOF'
+<project>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+  </properties>
+</project>
+EOF
+    cat >"$fake_home/untrusted/app/pom.xml" <<'EOF'
+<project>
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>sibling</artifactId>
+    <version>1.0.0</version>
+    <relativePath>../../sibling/pom.xml</relativePath>
+  </parent>
+</project>
+EOF
+
+    if output=$(env -i PATH="$no_java" HOME="$fake_home" "$DETECTOR" "$fake_home/untrusted/app" 2>&1); then
+        fail "security: non-git parent POM traversing through HOME to sibling should be blocked (got: $output)"
+        return
+    fi
+
+    pass "security: non-git Maven parent POM cannot traverse through HOME into sibling"
+}
+
+test_maven_parent_pom_cannot_traverse_through_tmp_or_system_ceiling() {
+    root="$TMP_ROOT/pom-tmp-ceiling"
+    fake_home="$root/home"
+    fake_tmpdir="$root/sys-tmp"
+    mkdir -p "$fake_home" "$fake_tmpdir/untrusted/app" "$fake_tmpdir/sibling"
+    mkdir -p "$root/repo/.git" "$root/repo/app" "$root/repo/sibling"
+    no_java=$(make_no_java_bin)
+
+    cat >"$fake_tmpdir/sibling/pom.xml" <<'EOF'
+<project>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+  </properties>
+</project>
+EOF
+    cat >"$fake_tmpdir/untrusted/app/pom.xml" <<'EOF'
+<project>
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>sibling</artifactId>
+    <version>1.0.0</version>
+    <relativePath>../../sibling/pom.xml</relativePath>
+  </parent>
+</project>
+EOF
+
+    if output=$(env -i PATH="$no_java" HOME="$fake_home" TMPDIR="$fake_tmpdir" "$DETECTOR" "$fake_tmpdir/untrusted/app" 2>&1); then
+        fail "security: non-git parent POM traversing through TMPDIR to sibling should be blocked (got: $output)"
+        return
+    fi
+
+    # Also test traversing through /tmp directly (with TMPDIR unset)
+    tmp_a=$(mktemp -d /tmp/mj-sec-a-XXXXXX 2>/dev/null || true)
+    tmp_b=$(mktemp -d /tmp/mj-sec-b-XXXXXX 2>/dev/null || true)
+    if [ -n "$tmp_a" ] && [ -n "$tmp_b" ]; then
+        mkdir -p "$tmp_a/app"
+        cat >"$tmp_b/pom.xml" <<'EOF'
+<project>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+  </properties>
+</project>
+EOF
+        cat >"$tmp_a/app/pom.xml" <<EOF
+<project>
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>sibling</artifactId>
+    <version>1.0.0</version>
+    <relativePath>../../$(basename -- "$tmp_b")/pom.xml</relativePath>
+  </parent>
+</project>
+EOF
+        tmp_blocked=1
+        if tmp_out=$(env -i PATH="$no_java" HOME="$fake_home" "$DETECTOR" "$tmp_a/app" 2>&1); then
+            tmp_blocked=0
+        fi
+        rm -rf "$tmp_a" "$tmp_b"
+        if [ "$tmp_blocked" -ne 1 ]; then
+            fail "security: non-git parent POM traversing through /tmp to sibling should be blocked (got: $tmp_out)"
+            return
+        fi
+    fi
+
+    # Also test .git repo parent POM temporarily stepping outside repo_root and back in
+    cat >"$root/repo/sibling/pom.xml" <<'EOF'
+<project>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+  </properties>
+</project>
+EOF
+    cat >"$root/repo/app/pom.xml" <<'EOF'
+<project>
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>sibling</artifactId>
+    <version>1.0.0</version>
+    <relativePath>../../repo/sibling/pom.xml</relativePath>
+  </parent>
+</project>
+EOF
+    if output=$(env -i PATH="$no_java" HOME="$fake_home" "$DETECTOR" "$root/repo/app" 2>&1); then
+        fail "security: .git parent POM stepping outside repo root and back in should be blocked (got: $output)"
+        return
+    fi
+
+    pass "security: Maven parent POM cannot traverse through /tmp, TMPDIR, or outside .git root"
 }
 
 # Slice 4: Malformed/adversarial ${...} property names are rejected safely
@@ -364,8 +570,12 @@ test_java_home_release_avoids_executing_java
 test_reject_repo_local_and_relative_java_home
 test_reject_repo_local_and_relative_path_java
 test_valid_external_java_home_without_release
+test_java_runtime_rejects_excessive_symlink_chain
 test_maven_parent_pom_cannot_escape_git_root
 test_maven_parent_pom_cannot_escape_home_boundary
+test_maven_parent_pom_rejects_excessive_symlink_chain
+test_maven_parent_pom_cannot_traverse_through_home_to_sibling
+test_maven_parent_pom_cannot_traverse_through_tmp_or_system_ceiling
 test_maven_malformed_property_names_ignored
 test_cli_output_sanitizes_control_chars_and_newlines
 

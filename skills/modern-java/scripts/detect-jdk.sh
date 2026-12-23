@@ -293,6 +293,38 @@ is_valid_maven_prop_name() {
     return 0
 }
 
+for_each_pom_entry() {
+    while [ -n "$1" ]; do
+        case "$1" in
+            *"$REC_SEP"*)
+                if [ -n "${1%%"$REC_SEP"*}" ]; then
+                    if "$2" "${1%%"$REC_SEP"*}" "${3:-}" "${4:-}"; then
+                        return 0
+                    fi
+                fi
+                set -- "${1#*"$REC_SEP"}" "$2" "${3:-}" "${4:-}"
+                ;;
+            *)
+                if "$2" "$1" "${3:-}" "${4:-}"; then
+                    return 0
+                fi
+                set -- "" "$2" "${3:-}" "${4:-}"
+                ;;
+        esac
+    done
+    return 1
+}
+
+lookup_maven_prop_in_entry() {
+    pom_file=${1%%|*}
+    found=$(extract_xml_tag "$pom_file" "$2")
+    if [ -n "$found" ]; then
+        resolved=$found
+        return 0
+    fi
+    return 1
+}
+
 resolve_maven_value() {
     val=$(trim_outer_ws "$1")
     pom_chain=$2
@@ -307,26 +339,7 @@ resolve_maven_value() {
                     break
                 fi
                 resolved=""
-                rest_chain=$pom_chain
-                while [ -n "$rest_chain" ]; do
-                    case "$rest_chain" in
-                        *"$REC_SEP"*)
-                            pom_entry=${rest_chain%%"$REC_SEP"*}
-                            rest_chain=${rest_chain#*"$REC_SEP"}
-                            ;;
-                        *)
-                            pom_entry=$rest_chain
-                            rest_chain=""
-                            ;;
-                    esac
-                    [ -n "$pom_entry" ] || continue
-                    pom_file=${pom_entry%%|*}
-                    found=$(extract_xml_tag "$pom_file" "$prop_name")
-                    if [ -n "$found" ]; then
-                        resolved=$found
-                        break
-                    fi
-                done
+                for_each_pom_entry "$pom_chain" lookup_maven_prop_in_entry "$prop_name" || true
                 if [ -z "$resolved" ]; then
                     break
                 fi
@@ -345,6 +358,32 @@ resolve_maven_value() {
     printf '%s' "$val"
 }
 
+is_blocked_parent_pom_ceiling() {
+    dir_canon=$1
+    for ceiling in / /Users /home /tmp /private/tmp /var /private/var /var/tmp /etc /usr; do
+        if [ "$dir_canon" = "$ceiling" ]; then
+            return 0
+        fi
+        ceiling_canon=$(canon_dir "$ceiling" 2>/dev/null || true)
+        if [ -n "$ceiling_canon" ] && [ "$dir_canon" = "$ceiling_canon" ]; then
+            return 0
+        fi
+    done
+    if [ -n "${HOME:-}" ]; then
+        home_ceiling=$(canon_dir "${HOME:-}" 2>/dev/null || printf '%s' "${HOME%/}")
+        if [ -n "$home_ceiling" ] && [ "$dir_canon" = "$home_ceiling" ]; then
+            return 0
+        fi
+    fi
+    if [ -n "${TMPDIR:-}" ]; then
+        tmpdir_ceiling=$(canon_dir "${TMPDIR:-}" 2>/dev/null || printf '%s' "${TMPDIR%/}")
+        if [ -n "$tmpdir_ceiling" ] && [ "$dir_canon" = "$tmpdir_ceiling" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 is_allowed_parent_pom_dir() {
     cand_dir_canon=$1
     repo_root=$(find_repo_root "$start_dir" || true)
@@ -352,44 +391,84 @@ is_allowed_parent_pom_dir() {
         is_path_within "$cand_dir_canon" "$repo_root"
         return $?
     fi
-    home_canon=$(canon_dir "${HOME:-}" 2>/dev/null || printf '%s' "${HOME:-}")
+    if is_blocked_parent_pom_ceiling "$cand_dir_canon"; then
+        return 1
+    fi
+    home_canon=$(canon_dir "${HOME:-}" 2>/dev/null || printf '%s' "${HOME%/}")
     start_canon=$(canon_dir "$start_dir" 2>/dev/null || printf '%s' "$start_dir")
     if [ -n "$home_canon" ] && is_path_within "$start_canon" "$home_canon"; then
         is_path_within "$cand_dir_canon" "$home_canon" || return 1
-        if [ "$start_canon" != "$home_canon" ] && [ "$cand_dir_canon" = "$home_canon" ]; then
-            return 1
+    elif [ -n "$home_canon" ] && is_path_within "$cand_dir_canon" "$home_canon"; then
+        return 1
+    fi
+    if [ -n "${TMPDIR:-}" ]; then
+        tmpdir_canon=$(canon_dir "${TMPDIR:-}" 2>/dev/null || printf '%s' "${TMPDIR%/}")
+        if [ -n "$tmpdir_canon" ] && is_path_within "$start_canon" "$tmpdir_canon"; then
+            is_path_within "$cand_dir_canon" "$tmpdir_canon" || return 1
         fi
-        return 0
     fi
-    if [ "$cand_dir_canon" = "/" ]; then
-        return 1
-    fi
-    if [ -n "$home_canon" ] && is_path_within "$cand_dir_canon" "$home_canon"; then
-        return 1
-    fi
+    for tmp_root in /tmp /var/tmp; do
+        tmp_root_canon=$(canon_dir "$tmp_root" 2>/dev/null || true)
+        if [ -n "$tmp_root_canon" ] && is_path_within "$start_canon" "$tmp_root_canon"; then
+            is_path_within "$cand_dir_canon" "$tmp_root_canon" || return 1
+        fi
+    done
     return 0
+}
+
+is_allowed_parent_pom_relpath() {
+    step_dir=$1
+    dir_rel=$2
+    rest_rel=$dir_rel
+    while [ -n "$rest_rel" ]; do
+        case "$rest_rel" in
+            */*)
+                seg=${rest_rel%%/*}
+                rest_rel=${rest_rel#*/}
+                ;;
+            *)
+                seg=$rest_rel
+                rest_rel=""
+                ;;
+        esac
+        case "$seg" in
+            ""|.) continue ;;
+        esac
+        step_dir=$(canon_dir "$step_dir/$seg") || return 1
+        is_allowed_parent_pom_dir "$step_dir" || return 1
+    done
+    is_allowed_parent_pom_dir "$step_dir" || return 1
+    return 0
+}
+
+check_symlink_chain_with_dir_cb() {
+    cur=$1
+    dir_cb=$2
+    hop=0
+    while [ -L "$cur" ] && [ "$hop" -lt 8 ]; do
+        command -v readlink >/dev/null 2>&1 || return 1
+        link_target=$(readlink "$cur" 2>/dev/null || true)
+        [ -n "$link_target" ] || return 1
+        case "$link_target" in
+            /*) cur=$link_target ;;
+            *) cur="$(dirname -- "$cur")/$link_target" ;;
+        esac
+        "$dir_cb" "$(dirname -- "$cur")" || return 1
+        hop=$((hop + 1))
+    done
+    [ -L "$cur" ] && return 1
+    return 0
+}
+
+is_allowed_parent_pom_dir_path() {
+    dir_canon=$(canon_dir "$1" 2>/dev/null) || return 1
+    is_allowed_parent_pom_dir "$dir_canon"
 }
 
 is_allowed_parent_pom_file() {
     pom_cand=$1
-    cand_dir_canon=$(canon_dir "$(dirname -- "$pom_cand")") || return 1
-    is_allowed_parent_pom_dir "$cand_dir_canon" || return 1
-    if command -v readlink >/dev/null 2>&1; then
-        hop=0
-        cur_file=$pom_cand
-        while [ -L "$cur_file" ] && [ "$hop" -lt 8 ]; do
-            link_target=$(readlink "$cur_file" 2>/dev/null || true)
-            [ -n "$link_target" ] || break
-            case "$link_target" in
-                /*) cur_file=$link_target ;;
-                *) cur_file="$(dirname -- "$cur_file")/$link_target" ;;
-            esac
-            target_dir_canon=$(canon_dir "$(dirname -- "$cur_file")" 2>/dev/null) || return 1
-            is_allowed_parent_pom_dir "$target_dir_canon" || return 1
-            hop=$((hop + 1))
-        done
-    fi
-    return 0
+    is_allowed_parent_pom_dir_path "$(dirname -- "$pom_cand")" || return 1
+    check_symlink_chain_with_dir_cb "$pom_cand" is_allowed_parent_pom_dir_path
 }
 
 build_pom_chain() {
@@ -399,7 +478,7 @@ build_pom_chain() {
     seen="|"
     depth=0
     while [ "$depth" -lt 10 ] && [ -f "$cur_pom" ]; do
-        cur_dir_canon=$(CDPATH= cd -- "$(dirname -- "$cur_pom")" && pwd)
+        cur_dir_canon=$(canon_dir "$(dirname -- "$cur_pom")") || break
         cur_canon="$cur_dir_canon/$(basename -- "$cur_pom")"
         case "$seen" in
             *"|$cur_canon|"*)
@@ -426,13 +505,16 @@ build_pom_chain() {
         cand="$cur_dir_canon/$rel"
         rel_label=$rel
         if [ -d "$cand" ]; then
+            dir_rel=$rel
             cand="$cand/pom.xml"
             rel_label="${rel%/}/pom.xml"
+        else
+            dir_rel=$(dirname -- "$rel")
         fi
         if [ ! -f "$cand" ]; then
             break
         fi
-        if ! is_allowed_parent_pom_file "$cand"; then
+        if ! is_allowed_parent_pom_relpath "$cur_dir_canon" "$dir_rel" || ! is_allowed_parent_pom_file "$cand"; then
             break
         fi
         if [ "$cur_label" = "pom.xml" ]; then
@@ -446,77 +528,57 @@ build_pom_chain() {
     printf '%s\n' "$chain"
 }
 
+check_maven_preview_in_entry() {
+    [ "$(detect_maven_preview "${1%%|*}")" = "true" ]
+}
+
+detect_maven_in_entry() {
+    pom=${1%%|*}
+    pom_label=${1#*|}
+    pom_chain_arg=$2
+    preview_arg=$3
+
+    raw_ver=$(extract_xml_tag "$pom" "maven.compiler.release")
+    if [ -n "$raw_ver" ]; then
+        raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain_arg")
+        if emit_if_valid "$raw_ver" "$pom_label:maven.compiler.release" "$preview_arg"; then
+            return 0
+        fi
+    fi
+
+    for tag in release source target; do
+        raw_ver=$(extract_compiler_plugin_tag "$pom" "$tag")
+        if [ -n "$raw_ver" ]; then
+            raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain_arg")
+            if emit_if_valid "$raw_ver" "$pom_label:maven-compiler-plugin.$tag" "$preview_arg"; then
+                return 0
+            fi
+        fi
+    done
+
+    for tag in maven.compiler.source maven.compiler.target java.version; do
+        raw_ver=$(extract_xml_tag "$pom" "$tag")
+        if [ -n "$raw_ver" ]; then
+            raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain_arg")
+            if emit_if_valid "$raw_ver" "$pom_label:$tag" "$preview_arg"; then
+                return 0
+            fi
+        fi
+    done
+
+    return 1
+}
+
 detect_maven() {
     root_pom=$1
     pom_chain=$(build_pom_chain "$root_pom")
 
     preview=false
-    rest_chain=$pom_chain
-    while [ -n "$rest_chain" ]; do
-        case "$rest_chain" in
-            *"$REC_SEP"*)
-                pom_entry=${rest_chain%%"$REC_SEP"*}
-                rest_chain=${rest_chain#*"$REC_SEP"}
-                ;;
-            *)
-                pom_entry=$rest_chain
-                rest_chain=""
-                ;;
-        esac
-        [ -n "$pom_entry" ] || continue
-        pom_p=${pom_entry%%|*}
-        if [ "$(detect_maven_preview "$pom_p")" = "true" ]; then
-            preview=true
-            break
-        fi
-    done
+    if for_each_pom_entry "$pom_chain" check_maven_preview_in_entry; then
+        preview=true
+    fi
 
-    rest_chain=$pom_chain
-    while [ -n "$rest_chain" ]; do
-        case "$rest_chain" in
-            *"$REC_SEP"*)
-                pom_entry=${rest_chain%%"$REC_SEP"*}
-                rest_chain=${rest_chain#*"$REC_SEP"}
-                ;;
-            *)
-                pom_entry=$rest_chain
-                rest_chain=""
-                ;;
-        esac
-        [ -n "$pom_entry" ] || continue
-        pom=${pom_entry%%|*}
-        pom_label=${pom_entry#*|}
-
-        raw_ver=$(extract_xml_tag "$pom" "maven.compiler.release")
-        if [ -n "$raw_ver" ]; then
-            raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
-            if emit_if_valid "$raw_ver" "$pom_label:maven.compiler.release" "$preview"; then
-                return 0
-            fi
-        fi
-
-        for tag in release source target; do
-            raw_ver=$(extract_compiler_plugin_tag "$pom" "$tag")
-            if [ -n "$raw_ver" ]; then
-                raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
-                if emit_if_valid "$raw_ver" "$pom_label:maven-compiler-plugin.$tag" "$preview"; then
-                    return 0
-                fi
-            fi
-        done
-
-        for tag in maven.compiler.source maven.compiler.target java.version; do
-            raw_ver=$(extract_xml_tag "$pom" "$tag")
-            if [ -n "$raw_ver" ]; then
-                raw_ver=$(resolve_maven_value "$raw_ver" "$pom_chain")
-                if emit_if_valid "$raw_ver" "$pom_label:$tag" "$preview"; then
-                    return 0
-                fi
-            fi
-        done
-    done
-
-    return 1
+    for_each_pom_entry "$pom_chain" detect_maven_in_entry "$pom_chain" "$preview"
 }
 
 normalize_gradle_value() {
@@ -1296,21 +1358,7 @@ is_safe_runtime_bin() {
     bin_path=$1
     [ -f "$bin_path" ] && [ -x "$bin_path" ] || return 1
     is_safe_runtime_dir "$(dirname -- "$bin_path")" || return 1
-    if command -v readlink >/dev/null 2>&1; then
-        hop=0
-        cur_bin=$bin_path
-        while [ -L "$cur_bin" ] && [ "$hop" -lt 8 ]; do
-            link_target=$(readlink "$cur_bin" 2>/dev/null || true)
-            [ -n "$link_target" ] || break
-            case "$link_target" in
-                /*) cur_bin=$link_target ;;
-                *) cur_bin="$(dirname -- "$cur_bin")/$link_target" ;;
-            esac
-            is_safe_runtime_dir "$(dirname -- "$cur_bin")" || return 1
-            hop=$((hop + 1))
-        done
-    fi
-    return 0
+    check_symlink_chain_with_dir_cb "$bin_path" is_safe_runtime_dir
 }
 
 detect_java_runtime() {
