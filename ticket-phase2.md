@@ -10,14 +10,14 @@ Source specification: [SPEC-phase2.md](./SPEC-phase2.md)
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] Detector reads `JAVA_HOME` release metadata (`JAVA_VERSION`) without executing `java` when available, and refuses to execute relative or workspace-local `java` binaries in `JAVA_HOME` or `PATH`.
-- [ ] Maven parent POM `<relativePath>` resolution stops at the repository root (or walk ceiling) and rejects traversal escaping outside the project boundary.
-- [ ] Extracted `${...}` property names are validated against a safe character allowlist (`[a-zA-Z0-9_.-]+`) before XML lookup.
-- [ ] Printed CLI fields (`source`, `module_path`, and derived keys) are stripped of newlines, carriage returns, and control/escape characters so every emitted record remains single-line.
-- [ ] Black-box adversarial fixture tests verify each security guardrail using only external CLI outputs and exit codes, while preserving all existing Phase 1 tests.
+- [x] Detector reads `JAVA_HOME` release metadata (`JAVA_VERSION`) without executing `java` when available, and refuses to execute relative or workspace-local `java` binaries in `JAVA_HOME` or `PATH`.
+- [x] Maven parent POM `<relativePath>` resolution stops at the repository root (or walk ceiling) and rejects traversal escaping outside the project boundary.
+- [x] Extracted `${...}` property names are validated against a safe character allowlist (`[a-zA-Z0-9_.-]+`) before XML lookup.
+- [x] Printed CLI fields (`source`, `module_path`, and derived keys) are stripped of newlines, carriage returns, and control/escape characters so every emitted record remains single-line.
+- [x] Black-box adversarial fixture tests verify each security guardrail using only external CLI outputs and exit codes, while preserving all existing Phase 1 tests.
 
 ---
 
@@ -27,14 +27,14 @@ Source specification: [SPEC-phase2.md](./SPEC-phase2.md)
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] Canonical MIT (`Copyright (c) 2026 Rahul Khandelwal`) and Apache-2.0 license files exist at the repository root.
-- [ ] Skill frontmatter includes compatible dual-license metadata (`MIT OR Apache-2.0`), omits `disable-model-invocation` (or keeps it false), and broadens the description to cover general Java implementation, creation, editing, refactoring, debugging, testing, and review workflows alongside Maven/Gradle.
-- [ ] OpenAI Codex skill metadata defines interface labels (`display_name`, `short_description`, `default_prompt`) and sets `allow_implicit_invocation: true`.
-- [ ] Skill verification instructions warn agents against automatically executing repository-supplied wrappers in untrusted repositories.
-- [ ] Skill package validation tests assert valid frontmatter, root license files, valid Codex YAML metadata, and presence of the untrusted-repo wrapper warning.
+- [x] Canonical MIT (`Copyright (c) 2026 Rahul Khandelwal`) and Apache-2.0 license files exist at the repository root.
+- [x] Skill frontmatter includes compatible dual-license metadata (`MIT OR Apache-2.0`), omits `disable-model-invocation` (or keeps it false), and broadens the description to cover general Java implementation, creation, editing, refactoring, debugging, testing, and review workflows alongside Maven/Gradle.
+- [x] OpenAI Codex skill metadata defines interface labels (`display_name`, `short_description`, `default_prompt`) and sets `allow_implicit_invocation: true`.
+- [x] Skill verification instructions warn agents against automatically executing repository-supplied wrappers in untrusted repositories.
+- [x] Skill package validation tests assert valid frontmatter, root license files, valid Codex YAML metadata, and presence of the untrusted-repo wrapper warning.
 
 ---
 
@@ -44,10 +44,10 @@ Source specification: [SPEC-phase2.md](./SPEC-phase2.md)
 
 **Blocked by:** 01 (Harden JDK detector runtime execution, parent traversal, and CLI output), 02 (Dual licensing (`MIT OR Apache-2.0`), cross-agent auto-invocation metadata, and wrapper caution)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] Repository README documents installation, supported Java LTS tiers (11, 17, 21, 25), Windows behavior, dual licensing (`MIT OR Apache-2.0`), and copy-ready deterministic rule snippets (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, Cursor), and removes `Modern-Java` from ToDo without removing `Monolith multi language monorepo developer`.
-- [ ] Repository ignore rules exclude local IDE metadata (such as `.idea/`), OS files (`.DS_Store`, `Thumbs.db`), and temporary scratch/log files.
-- [ ] Continuous integration workflow runs the full shell test suite on Linux and macOS on pushes and pull requests to `main`.
-- [ ] End-to-end package validation (including relative links in README) and the complete black-box test suite pass with zero failures.
+- [x] Repository README documents installation, supported Java LTS tiers (11, 17, 21, 25), Windows behavior, dual licensing (`MIT OR Apache-2.0`), and copy-ready deterministic rule snippets (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, Cursor), and removes `Modern-Java` from ToDo without removing `Monolith multi language monorepo developer`.
+- [x] Repository ignore rules exclude local IDE metadata (such as `.idea/`), OS files (`.DS_Store`, `Thumbs.db`), and temporary scratch/log files.
+- [x] Continuous integration workflow runs the full shell test suite on Linux and macOS on pushes and pull requests to `main`.
+- [x] End-to-end package validation (including relative links in README) and the complete black-box test suite pass with zero failures.
