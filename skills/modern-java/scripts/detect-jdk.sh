@@ -8,12 +8,14 @@ if [ -f "$target" ]; then
 elif [ -d "$target" ]; then
     start_dir=$(CDPATH= cd -- "$target" && pwd)
 else
-    printf 'Error: target path does not exist: %s\n' "$target" >&2
+    printf 'Error: target path does not exist: %s\n' "$(printf '%s' "$target" | LC_ALL=C tr -d '\000-\037\177')" >&2
     exit 1
 fi
 module_dir=$start_dir
 NL='
 '
+TAB=$(printf '\t')
+REC_SEP=$(printf '\036')
 
 normalize_major() {
     raw=$(printf '%s' "$1" | tr -d ' \t\r\n"'\''')
@@ -198,12 +200,16 @@ resolve_tier() {
     fi
 }
 
+sanitize_cli_value() {
+    printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'
+}
+
 print_result() {
-    printf 'major_version=%s\n' "$1"
-    printf 'tier=%s\n' "$2"
-    printf 'preview=%s\n' "$3"
-    printf 'source=%s\n' "$4"
-    printf 'module_path=%s\n' "$5"
+    printf 'major_version=%s\n' "$(sanitize_cli_value "$1")"
+    printf 'tier=%s\n' "$(sanitize_cli_value "$2")"
+    printf 'preview=%s\n' "$(sanitize_cli_value "$3")"
+    printf 'source=%s\n' "$(sanitize_cli_value "$4")"
+    printf 'module_path=%s\n' "$(sanitize_cli_value "$5")"
 }
 
 emit_if_valid() {
@@ -260,8 +266,35 @@ detect_maven_preview() {
     '
 }
 
+trim_outer_ws() {
+    s=$(printf '%s' "$1" | tr -d '\r')
+    while :; do
+        case "$s" in
+            ' '*|"$TAB"*|"$NL"*) s=${s#?} ;;
+            *) break ;;
+        esac
+    done
+    while :; do
+        case "$s" in
+            *' '|*"$TAB"|*"$NL") s=${s%?} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$s"
+}
+
+is_valid_maven_prop_name() {
+    [ -n "$1" ] || return 1
+    case "$1" in
+        *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-]*)
+            return 1
+            ;;
+    esac
+    return 0
+}
+
 resolve_maven_value() {
-    val=$(printf '%s' "$1" | tr -d ' \t\r\n')
+    val=$(trim_outer_ws "$1")
     pom_chain=$2
     depth=0
     while [ "$depth" -lt 5 ]; do
@@ -269,13 +302,17 @@ resolve_maven_value() {
             '${'*'}')
                 prop_name=${val#\$\{}
                 prop_name=${prop_name%\}}
+                if ! is_valid_maven_prop_name "$prop_name"; then
+                    val=""
+                    break
+                fi
                 resolved=""
                 rest_chain=$pom_chain
                 while [ -n "$rest_chain" ]; do
                     case "$rest_chain" in
-                        *"$NL"*)
-                            pom_entry=${rest_chain%%"$NL"*}
-                            rest_chain=${rest_chain#*"$NL"}
+                        *"$REC_SEP"*)
+                            pom_entry=${rest_chain%%"$REC_SEP"*}
+                            rest_chain=${rest_chain#*"$REC_SEP"}
                             ;;
                         *)
                             pom_entry=$rest_chain
@@ -290,6 +327,10 @@ resolve_maven_value() {
                         break
                     fi
                 done
+                if [ -z "$resolved" ]; then
+                    break
+                fi
+                resolved=$(trim_outer_ws "$resolved")
                 if [ -z "$resolved" ] || [ "$resolved" = "$val" ]; then
                     break
                 fi
@@ -302,6 +343,53 @@ resolve_maven_value() {
         esac
     done
     printf '%s' "$val"
+}
+
+is_allowed_parent_pom_dir() {
+    cand_dir_canon=$1
+    repo_root=$(find_repo_root "$start_dir" || true)
+    if [ -n "$repo_root" ]; then
+        is_path_within "$cand_dir_canon" "$repo_root"
+        return $?
+    fi
+    home_canon=$(canon_dir "${HOME:-}" 2>/dev/null || printf '%s' "${HOME:-}")
+    start_canon=$(canon_dir "$start_dir" 2>/dev/null || printf '%s' "$start_dir")
+    if [ -n "$home_canon" ] && is_path_within "$start_canon" "$home_canon"; then
+        is_path_within "$cand_dir_canon" "$home_canon" || return 1
+        if [ "$start_canon" != "$home_canon" ] && [ "$cand_dir_canon" = "$home_canon" ]; then
+            return 1
+        fi
+        return 0
+    fi
+    if [ "$cand_dir_canon" = "/" ]; then
+        return 1
+    fi
+    if [ -n "$home_canon" ] && is_path_within "$cand_dir_canon" "$home_canon"; then
+        return 1
+    fi
+    return 0
+}
+
+is_allowed_parent_pom_file() {
+    pom_cand=$1
+    cand_dir_canon=$(canon_dir "$(dirname -- "$pom_cand")") || return 1
+    is_allowed_parent_pom_dir "$cand_dir_canon" || return 1
+    if command -v readlink >/dev/null 2>&1; then
+        hop=0
+        cur_file=$pom_cand
+        while [ -L "$cur_file" ] && [ "$hop" -lt 8 ]; do
+            link_target=$(readlink "$cur_file" 2>/dev/null || true)
+            [ -n "$link_target" ] || break
+            case "$link_target" in
+                /*) cur_file=$link_target ;;
+                *) cur_file="$(dirname -- "$cur_file")/$link_target" ;;
+            esac
+            target_dir_canon=$(canon_dir "$(dirname -- "$cur_file")" 2>/dev/null) || return 1
+            is_allowed_parent_pom_dir "$target_dir_canon" || return 1
+            hop=$((hop + 1))
+        done
+    fi
+    return 0
 }
 
 build_pom_chain() {
@@ -322,13 +410,15 @@ build_pom_chain() {
         if [ -z "$chain" ]; then
             chain="${cur_canon}|${cur_label}"
         else
-            chain="${chain}
-${cur_canon}|${cur_label}"
+            chain="${chain}${REC_SEP}${cur_canon}|${cur_label}"
         fi
 
         rel=$(extract_parent_relpath "$cur_canon")
         case "$rel" in
             __NO_PARENT__|__EMPTY_RELPATH__|"")
+                break
+                ;;
+            /*)
                 break
                 ;;
         esac
@@ -340,6 +430,9 @@ ${cur_canon}|${cur_label}"
             rel_label="${rel%/}/pom.xml"
         fi
         if [ ! -f "$cand" ]; then
+            break
+        fi
+        if ! is_allowed_parent_pom_file "$cand"; then
             break
         fi
         if [ "$cur_label" = "pom.xml" ]; then
@@ -361,9 +454,9 @@ detect_maven() {
     rest_chain=$pom_chain
     while [ -n "$rest_chain" ]; do
         case "$rest_chain" in
-            *"$NL"*)
-                pom_entry=${rest_chain%%"$NL"*}
-                rest_chain=${rest_chain#*"$NL"}
+            *"$REC_SEP"*)
+                pom_entry=${rest_chain%%"$REC_SEP"*}
+                rest_chain=${rest_chain#*"$REC_SEP"}
                 ;;
             *)
                 pom_entry=$rest_chain
@@ -381,9 +474,9 @@ detect_maven() {
     rest_chain=$pom_chain
     while [ -n "$rest_chain" ]; do
         case "$rest_chain" in
-            *"$NL"*)
-                pom_entry=${rest_chain%%"$NL"*}
-                rest_chain=${rest_chain#*"$NL"}
+            *"$REC_SEP"*)
+                pom_entry=${rest_chain%%"$REC_SEP"*}
+                rest_chain=${rest_chain#*"$REC_SEP"}
                 ;;
             *)
                 pom_entry=$rest_chain
@@ -444,6 +537,27 @@ normalize_gradle_value() {
     esac
 }
 
+canon_dir() {
+    [ -d "$1" ] || return 1
+    CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P
+}
+
+is_path_within() {
+    cand_path=$1
+    bound_dir=$2
+    [ -n "$bound_dir" ] || return 1
+    if [ "$bound_dir" = "/" ]; then
+        case "$cand_path" in
+            /*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    case "$cand_path" in
+        "$bound_dir"|"$bound_dir"/*) return 0 ;;
+    esac
+    return 1
+}
+
 at_walk_boundary() {
     dir=$1
     if [ -e "$dir/.git" ]; then
@@ -460,6 +574,30 @@ should_skip_dir() {
     if [ -n "${HOME:-}" ] && [ "$dir" = "$HOME" ] && [ "$start_dir" != "$HOME" ]; then
         return 0
     fi
+    return 1
+}
+
+find_repo_root() {
+    walk_dir=$(canon_dir "$1" 2>/dev/null || printf '%s' "$1")
+    home_canon=$(canon_dir "${HOME:-}" 2>/dev/null || printf '%s' "${HOME:-}")
+    start_canon=$(canon_dir "$start_dir" 2>/dev/null || printf '%s' "$start_dir")
+    while :; do
+        if [ -n "$home_canon" ] && [ "$walk_dir" = "$home_canon" ] && [ "$start_canon" != "$home_canon" ]; then
+            break
+        fi
+        if [ -e "$walk_dir/.git" ]; then
+            printf '%s\n' "$walk_dir"
+            return 0
+        fi
+        if [ "$walk_dir" = "/" ]; then
+            break
+        fi
+        walk_parent=$(dirname -- "$walk_dir")
+        if [ "$walk_parent" = "$walk_dir" ]; then
+            break
+        fi
+        walk_dir=$walk_parent
+    done
     return 1
 }
 
@@ -1106,6 +1244,25 @@ detect_toolchain_files() {
     walk_up "$1" check_toolchain_dir
 }
 
+parse_java_release_file() {
+    release_file=$1
+    raw_ver=$(tr -d '\r' <"$release_file" | awk '
+        {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            if (line ~ /^JAVA_VERSION[ \t]*=/) {
+                sub(/^JAVA_VERSION[ \t]*=[ \t]*/, "", line)
+                gsub(/[ \t]+$/, "", line)
+                print line
+                exit
+            }
+        }
+    ')
+    if [ -n "$raw_ver" ]; then
+        normalize_major "$raw_ver"
+    fi
+}
+
 parse_java_version_output() {
     ver_str=$(tr -d '\r' | sed -n 's/.*version[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
     if [ -n "$ver_str" ]; then
@@ -1113,23 +1270,102 @@ parse_java_version_output() {
     fi
 }
 
+is_safe_runtime_dir() {
+    dir_arg=$1
+    case "$dir_arg" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    dir_canon=$(canon_dir "$dir_arg") || return 1
+    repo_root=$(find_repo_root "$start_dir" || true)
+    if [ -n "$repo_root" ] && is_path_within "$dir_canon" "$repo_root"; then
+        return 1
+    fi
+    start_canon=$(canon_dir "$start_dir" 2>/dev/null || printf '%s' "$start_dir")
+    if is_path_within "$dir_canon" "$start_canon"; then
+        return 1
+    fi
+    module_canon=$(canon_dir "$module_dir" 2>/dev/null || printf '%s' "$module_dir")
+    if is_path_within "$dir_canon" "$module_canon"; then
+        return 1
+    fi
+    return 0
+}
+
+is_safe_runtime_bin() {
+    bin_path=$1
+    [ -f "$bin_path" ] && [ -x "$bin_path" ] || return 1
+    is_safe_runtime_dir "$(dirname -- "$bin_path")" || return 1
+    if command -v readlink >/dev/null 2>&1; then
+        hop=0
+        cur_bin=$bin_path
+        while [ -L "$cur_bin" ] && [ "$hop" -lt 8 ]; do
+            link_target=$(readlink "$cur_bin" 2>/dev/null || true)
+            [ -n "$link_target" ] || break
+            case "$link_target" in
+                /*) cur_bin=$link_target ;;
+                *) cur_bin="$(dirname -- "$cur_bin")/$link_target" ;;
+            esac
+            is_safe_runtime_dir "$(dirname -- "$cur_bin")" || return 1
+            hop=$((hop + 1))
+        done
+    fi
+    return 0
+}
+
 detect_java_runtime() {
-    if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
-        if ver_out=$("$JAVA_HOME/bin/java" -version 2>&1); then
-            major=$(printf '%s\n' "$ver_out" | parse_java_version_output)
-            if emit_if_valid "$major" "JAVA_HOME:java -version"; then
+    if [ -n "${JAVA_HOME:-}" ] && is_safe_runtime_dir "$JAVA_HOME"; then
+        if [ -f "$JAVA_HOME/release" ]; then
+            major=$(parse_java_release_file "$JAVA_HOME/release")
+            if emit_if_valid "$major" "JAVA_HOME:release"; then
                 return 0
+            fi
+        fi
+        if is_safe_runtime_bin "$JAVA_HOME/bin/java"; then
+            if ver_out=$("$JAVA_HOME/bin/java" -version 2>&1); then
+                major=$(printf '%s\n' "$ver_out" | parse_java_version_output)
+                if emit_if_valid "$major" "JAVA_HOME:java -version"; then
+                    return 0
+                fi
             fi
         fi
     fi
 
-    if command -v java >/dev/null 2>&1; then
-        if ver_out=$(java -version 2>&1); then
-            major=$(printf '%s\n' "$ver_out" | parse_java_version_output)
-            if emit_if_valid "$major" "java -version"; then
-                return 0
+    if [ -n "${PATH:-}" ]; then
+        rest_path=$PATH
+        while :; do
+            case "$rest_path" in
+                *:*)
+                    p_entry=${rest_path%%:*}
+                    rest_path=${rest_path#*:}
+                    has_more=1
+                    ;;
+                *)
+                    p_entry=$rest_path
+                    rest_path=""
+                    has_more=0
+                    ;;
+            esac
+            cand_dir=${p_entry:-.}
+            cand_bin="$cand_dir/java"
+            if [ -f "$cand_bin" ] && [ -x "$cand_bin" ]; then
+                case "$p_entry" in
+                    /*) ;;
+                    *) return 1 ;;
+                esac
+                if ! is_safe_runtime_bin "$cand_bin"; then
+                    return 1
+                fi
+                if ver_out=$("$cand_bin" -version 2>&1); then
+                    major=$(printf '%s\n' "$ver_out" | parse_java_version_output)
+                    if emit_if_valid "$major" "java -version"; then
+                        return 0
+                    fi
+                fi
+                return 1
             fi
-        fi
+            [ "$has_more" -eq 1 ] || break
+        done
     fi
 
     return 1
@@ -1173,5 +1409,5 @@ if detect_java_runtime; then
     exit 0
 fi
 
-printf 'Error: could not detect Java version in %s\n' "$start_dir" >&2
+printf 'Error: could not detect Java version in %s\n' "$(sanitize_cli_value "$start_dir")" >&2
 exit 1
