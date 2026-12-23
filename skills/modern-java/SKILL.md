@@ -1,6 +1,7 @@
 ---
 name: modern-java
-description: Detects the target JDK version and preview status of a Maven or Gradle Java project and guides the agent to write idiomatic modern Java code and verify builds with wrappers. Use when reading, writing, or modifying Java code in Maven or Gradle projects.
+license: MIT OR Apache-2.0
+description: Detects the target JDK version and preview status of any Java project, guides idiomatic modern Java development, and verifies builds with wrappers. Use whenever creating, writing, editing, refactoring, debugging, testing, or reviewing Java code (.java files, Java microservices, legacy Java monorepos, Maven pom.xml, Gradle build.gradle or build.gradle.kts).
 ---
 
 # Modern Java
@@ -80,6 +81,8 @@ Apply the target JDK's newest finalized idioms conservatively so changes stay sa
 - **Framework Neutrality**: Respect the project's existing application stack—Spring Boot, Quarkus, Micronaut, Jakarta EE, or plain JDK—without prescribing or migrating to a different framework.
 
 ## 4. Verify with Wrapper-First Builds & CI Quality Gates
+
+> **Untrusted-repository caution:** Repository-supplied wrappers (`./mvnw`, `./gradlew`, `mvnw.cmd`, `gradlew.bat`) and build scripts execute project-controlled code. In untrusted or unfamiliar repositories, do **not** automatically execute wrappers or build scripts without explicit user approval.
 
 After making edits, compile and run tests using the project's platform-appropriate wrapper when present, falling back to `mvn` or `gradle` directly when wrappers are absent:
 
